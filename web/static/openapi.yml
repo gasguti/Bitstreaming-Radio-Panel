@@ -5,7 +5,7 @@ info:
   license:
     name: 'GNU Affero General Public License v3.0 or later'
     url: 'https://www.gnu.org/licenses/agpl-3.0.txt'
-  version: 0.23.8
+  version: 0.24.1
 servers:
   -
     url: 'https://demo.azuracast.com/api'
@@ -480,9 +480,24 @@ paths:
               - high_priority
               - normal_priority
               - low_priority
-              - search_index
               - media
-              - podcast_media
+              - backup
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '500':
+          $ref: '#/components/responses/GenericError'
+  '/admin/debug/station/{station_id}/clear-computed-autocue':
+    put:
+      tags:
+        - 'Administration: Debugging'
+      summary: 'Clear the AutoCue values Liquidsoap computed for the media of this station.'
+      operationId: adminDebugClearStationComputedAutoCue
+      parameters:
+        -
+          $ref: '#/components/parameters/StationIdRequired'
       responses:
         '200':
           $ref: '#/components/responses/Success'
@@ -627,6 +642,26 @@ paths:
           required: true
           schema:
             type: string
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Api_Admin_Debug_LogResult'
+        '403':
+          $ref: '#/components/responses/AccessDenied'
+        '500':
+          $ref: '#/components/responses/GenericError'
+  '/admin/debug/station/{station_id}/sync-media-allow-empty-storage':
+    put:
+      tags:
+        - 'Administration: Debugging'
+      summary: 'Run the media sync for this station without skipping cleanup when its storage shows no files.'
+      operationId: adminDebugSyncStationMediaAllowEmptyStorage
+      parameters:
+        -
+          $ref: '#/components/parameters/StationIdRequired'
       responses:
         '200':
           description: Success
@@ -3901,6 +3936,24 @@ paths:
       parameters:
         -
           $ref: '#/components/parameters/StationIdRequired'
+        -
+          name: 'filter[source]'
+          in: query
+          description: 'Filter by playlist source. Repeat as filter[source][] to match several values.'
+          schema:
+            $ref: '#/components/schemas/PlaylistSources'
+        -
+          name: 'filter[type]'
+          in: query
+          description: 'Filter by playlist type. Repeat as filter[type][] to match several values.'
+          schema:
+            $ref: '#/components/schemas/PlaylistTypes'
+        -
+          name: 'filter[order]'
+          in: query
+          description: 'Filter by playback order. Repeat as filter[order][] to match several values.'
+          schema:
+            $ref: '#/components/schemas/PlaylistOrders'
       responses:
         '200':
           description: Success
@@ -6541,9 +6594,8 @@ components:
             - high_priority
             - normal_priority
             - low_priority
-            - search_index
             - media
-            - podcast_media
+            - backup
         count:
           type: integer
         url:
@@ -6556,6 +6608,8 @@ components:
         - clearQueueUrl
         - getNextSongUrl
         - getNowPlayingUrl
+        - clearComputedAutoCueUrl
+        - syncMediaAllowEmptyStorageUrl
       properties:
         id:
           type: integer
@@ -6566,6 +6620,10 @@ components:
         getNextSongUrl:
           type: string
         getNowPlayingUrl:
+          type: string
+        clearComputedAutoCueUrl:
+          type: string
+        syncMediaAllowEmptyStorageUrl:
           type: string
       type: object
     Api_Admin_Debug_LogEntry:
@@ -6598,12 +6656,10 @@ components:
           type: string
         context:
           type: array
-          items:
-            type: '{}'
+          items: {}
         extra:
           type: array
-          items:
-            type: '{}'
+          items: {}
         formatted:
           type: '{}'
       type: object
@@ -6695,7 +6751,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/LoginTokenTypes'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
         comment:
           type: string
           example: 'SSO Login'
@@ -7198,8 +7258,14 @@ components:
     Api_Admin_Vue_CustomFieldProps:
       required:
         - autoAssignTypes
+        - autoAssignAliases
       properties:
         autoAssignTypes:
+          type: object
+          additionalProperties:
+            type: string
+        autoAssignAliases:
+          description: 'Alternative tag names mapped to the known tag they are saved as.'
           type: object
           additionalProperties:
             type: string
@@ -7280,7 +7346,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/Api_Admin_UpdateDetails'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
       type: object
     Api_Admin_Vue_UsersProps:
       required:
@@ -7356,8 +7426,7 @@ components:
         extra_data:
           description: 'Stack traces and other supplemental data.'
           type: array
-          items:
-            type: any
+          items: {}
         success:
           description: 'Used for API calls that expect an \Entity\Api\Status type response.'
           type: boolean
@@ -7387,12 +7456,18 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/Api_StationMedia'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
             dir:
               oneOf:
                 -
                   $ref: '#/components/schemas/Api_FileListDir'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
           type: object
     Api_FileListDir:
       properties:
@@ -7567,8 +7642,7 @@ components:
                 type: string
             responseRecord:
               type: array
-              items:
-                type: any
+              items: {}
               nullable: true
           type: object
     Api_Notification:
@@ -7680,12 +7754,20 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/Api_NowPlaying_CurrentSong'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
         playing_next:
           oneOf:
             -
               $ref: '#/components/schemas/Api_NowPlaying_StationQueue'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
         song_history:
           type: array
           items:
@@ -7745,7 +7827,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/PlaylistSources'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
           description: 'The source of the playlist that the song was played from, if available.'
         streamer:
           description: 'Indicates the current streamer that was connected, if available, or empty string if not.'
@@ -7927,7 +8013,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/PlaylistSources'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
           description: 'The source of the playlist that the song was played from, if available.'
         is_request:
           description: 'Indicates whether the song is a listener request.'
@@ -8144,12 +8234,18 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/Api_Song'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
             media:
               oneOf:
                 -
                   $ref: '#/components/schemas/Api_PodcastMedia'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
             has_custom_art:
               type: boolean
             art:
@@ -8175,6 +8271,10 @@ components:
         path:
           type: string
           nullable: true
+        size:
+          description: 'The file size (in bytes).'
+          type: integer
+          example: 19693056
       type: object
     Api_ResolvableUrl:
       type: string
@@ -8228,6 +8328,10 @@ components:
               description: 'The relative path of the media file.'
               type: string
               example: test.mp3
+            size:
+              description: 'The size of the media file in bytes.'
+              type: integer
+              example: 4194304
             mtime:
               description: 'The UNIX timestamp when the database was last modified.'
               type: integer
@@ -8398,8 +8502,7 @@ components:
             log:
               description: 'Log entries on how the specific queue item was picked by the AutoDJ.'
               type: array
-              items:
-                type: any
+              items: {}
               nullable: true
           type: object
     Api_StationQuota:
@@ -8648,7 +8751,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/PlaylistRemoteTypes'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
       type: object
     Api_StationScheduleStreamerEvent:
       required:
@@ -8759,12 +8866,18 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/Api_StationStreamer'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
             recording:
               oneOf:
                 -
                   $ref: '#/components/schemas/Api_StationStreamerBroadcastRecording'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
           type: object
     Api_StationStreamerBroadcastRecording:
       required:
@@ -9074,20 +9187,27 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/Vue_DashboardGlobals'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
         user:
           oneOf:
             -
               $ref: '#/components/schemas/Vue_UserGlobals'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
         notifications:
           type: array
           items:
             $ref: '#/components/schemas/Api_ToastNotification'
         componentProps:
           type: array
-          items:
-            type: '{}'
+          items: {}
           nullable: true
       type: object
     Vue_DashboardGlobals:
@@ -9414,7 +9534,7 @@ components:
               description: 'The programmatic name for the field. Can be auto-generated from the full name.'
               type: string
             auto_assign:
-              description: 'An ID3v2 field to automatically assign to this value, if it exists in the media file.'
+              description: 'The media file tag this field is read from on import and written back to when the media is saved.'
               type: string
               nullable: true
           type: object
@@ -9712,7 +9832,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/AnalyticsLevel'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
           description: 'Listener Analytics Collection'
         check_for_updates:
           description: 'Check for Updates and Announcements'
@@ -9722,7 +9846,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/Api_Admin_UpdateDetails'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
           description: 'Results of the latest update check.'
           example: ''
         update_last_run:
@@ -9733,7 +9861,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/SupportedThemes'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
           description: 'Base Theme for Public Pages'
           example: light
         hide_album_art:
@@ -9905,7 +10037,11 @@ components:
           oneOf:
             -
               $ref: '#/components/schemas/IpSources'
-          nullable: true
+            -
+              type: object
+              nullable: true
+              enum:
+                - null
           description: 'IP Address Source'
       type: object
     SftpUser:
@@ -10053,6 +10189,10 @@ components:
           type: integer
         use_manual_autodj:
           type: boolean
+        reset_sequential_queues_on_restart:
+          description: 'Reset the internal queue of sequential playlists when the station is restarted or its configuration is rewritten.'
+          type: boolean
+          example: false
         autodj_queue_length:
           type: integer
         dj_mount_point:
@@ -10094,7 +10234,14 @@ components:
           type: number
           format: float
         duplicate_prevention_time_range:
+          description: 'The time range (in minutes) of the song history that duplicate prevention checks tracks and titles against, also applies to artists when duplicate_prevention_artist_time_range is not set.'
           type: integer
+          example: 120
+        duplicate_prevention_artist_time_range:
+          description: 'The time range (in minutes) of the song history that duplicate prevention checks artists against, uses duplicate_prevention_time_range if set to null.'
+          type: integer
+          example: 120
+          nullable: true
         performance_mode:
           type: string
         hls_segment_length:
@@ -10209,7 +10356,10 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/HlsStreamProfiles'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
               example: aac
             bitrate:
               type: integer
@@ -10299,7 +10449,10 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/StreamFormats'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
               example: mp3
             autodj_bitrate:
               type: integer
@@ -10349,7 +10502,10 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/PlaylistRemoteTypes'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
               example: stream
             remote_buffer:
               description: 'The total time (in seconds) that Liquidsoap should buffer remote URL streams.'
@@ -10390,6 +10546,10 @@ components:
             avoid_duplicates:
               type: boolean
               example: true
+            preserve_queue_on_restart:
+              description: "Don't reset this playlist's queue when the station is restarted or its configuration is rewritten."
+              type: boolean
+              example: false
             schedule_items:
               type: array
               items: {}
@@ -10421,6 +10581,10 @@ components:
             play_full_cycle:
               type: boolean
               example: false
+            preserve_queue_on_recursive_reset:
+              description: "Keep the member's queue on a recursive queue reset of a parent playlist group, also keeps the queues of its nested members. If the same playlist is added to a group more than once, all of its entries share this setting."
+              type: boolean
+              example: false
             allowed_requests:
               $ref: '#/components/schemas/PlaylistGroupAllowedRequests'
           type: object
@@ -10450,7 +10614,10 @@ components:
               oneOf:
                 -
                   $ref: '#/components/schemas/StreamFormats'
-              nullable: true
+                -
+                  type: object
+                  nullable: true
+                  enum: [null]
               example: mp3
             autodj_bitrate:
               type: integer
@@ -10523,6 +10690,14 @@ components:
               example: false
             prevent_requests:
               description: 'Used to suppress the global request queue while this schedule window is active.'
+              type: boolean
+              example: false
+            reset_queue_at_start:
+              description: "Reset the playlist's internal queue when this schedule window becomes active."
+              type: boolean
+              example: false
+            reset_queue_recursive:
+              description: 'Also reset nested playlist groups and member playlists (playlist groups only). Members with preserve_queue_on_recursive_reset keep their queues.'
               type: boolean
               example: false
           type: object
@@ -10691,7 +10866,6 @@ components:
               nullable: true
             storageQuotaBytes:
               example: '120000'
-              nullable: true
             storageQuota:
               type: string
               example: '50 GB'
@@ -10703,7 +10877,6 @@ components:
               example: '1 GB'
             storageAvailableBytes:
               example: '120000'
-              nullable: true
             storageAvailable:
               type: string
               example: '1 GB'

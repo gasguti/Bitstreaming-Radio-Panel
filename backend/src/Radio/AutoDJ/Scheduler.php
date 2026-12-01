@@ -11,6 +11,7 @@ use App\Entity\Enums\PlaylistTypes;
 use App\Entity\Repository\StationPlaylistMediaRepository;
 use App\Entity\Repository\StationPlaylistRepository;
 use App\Entity\Repository\StationQueueRepository;
+use App\Entity\Station;
 use App\Entity\StationPlaylist;
 use App\Entity\StationSchedule;
 use App\Entity\StationStreamer;
@@ -27,10 +28,13 @@ final class Scheduler
     use LoggerAwareTrait;
     use EntityManagerAwareTrait;
 
+    public const int SCHEDULE_START_TOLERANCE_SECONDS = 15;
+
     public function __construct(
         private readonly StationPlaylistRepository $spRepo,
         private readonly StationPlaylistMediaRepository $spmRepo,
-        private readonly StationQueueRepository $queueRepo
+        private readonly StationQueueRepository $queueRepo,
+        private readonly PlaylistQueueResetter $queueResetter
     ) {
     }
 
@@ -134,8 +138,23 @@ final class Scheduler
     }
 
     /**
+     * Liquidsoap can change tracks a few seconds before the expected play time.
+     */
+    public function applyScheduleStartTolerance(
+        Station $station,
+        DateTimeImmutable $expectedPlayTime
+    ): CarbonImmutable {
+        $expectedPlayTime = CarbonImmutable::instance($expectedPlayTime);
+        $toleratedPlayTime = $expectedPlayTime->addSeconds(self::SCHEDULE_START_TOLERANCE_SECONDS);
+
+        return $this->isScheduleStartingBetween($station, $expectedPlayTime, $toleratedPlayTime)
+            ? $toleratedPlayTime
+            : $expectedPlayTime;
+    }
+
+    /**
      * Determine whether a playlist that is a member of one or more groups is covered by an
-     * ancestor-group chain whose schedule is active at the given instant. While covered, the
+     * enabled ancestor-group chain whose schedule is active at the given instant. While covered, the
      * playlist plays via its group and is suppressed from the general rotation.
      */
     public function isPlaylistCoveredByGroupScheduleAt(
@@ -169,9 +188,9 @@ final class Scheduler
     }
 
     /**
-     * Walk up one membership chain and return whether every group in it is schedule-active
-     * at the given instant. Groups without schedule items count as always active, matching
-     * isPlaylistScheduledToPlayNow.
+     * Walk up one membership chain and return whether every group in it is enabled and
+     * schedule-active at the given instant. Groups without schedule items count as always
+     * active, the same as any playlist without a schedule.
      *
      * @param int[] $visitedIdsInChain
      */
@@ -180,7 +199,7 @@ final class Scheduler
         DateTimeImmutable $now,
         array $visitedIdsInChain = []
     ): bool {
-        if (in_array($group->id, $visitedIdsInChain, true)) {
+        if (!$group->is_enabled || in_array($group->id, $visitedIdsInChain, true)) {
             return false;
         }
 
@@ -262,6 +281,25 @@ final class Scheduler
         return $scheduleItem instanceof StationSchedule
             ? $scheduleItem->getDuration($stationTz)
             : 0;
+    }
+
+    public function isPlaylistScheduledToLoopOnceAt(
+        StationPlaylist $playlist,
+        DateTimeImmutable $now
+    ): bool {
+        if ($playlist->schedule_items->count() === 0) {
+            return false;
+        }
+
+        // Using "excludeSpecialRules" to prevent resetting queues as side effect of this check
+        $scheduleItem = $this->getActiveScheduleFromCollection(
+            $playlist->schedule_items,
+            $playlist->station->getTimezoneObject(),
+            $now,
+            excludeSpecialRules: true
+        );
+
+        return $scheduleItem->loop_once ?? false;
     }
 
     public function canStreamerStreamNow(
@@ -416,15 +454,20 @@ final class Scheduler
         if ($playlist->backendPlaySingleTrack()) {
             $playedAt = $playlist->played_at;
 
-            if (null !== $playedAt && $dateRange->start->isBefore($playedAt)) {
+            if (null !== $playedAt && $dateRange->start->lessThanOrEqualTo($playedAt)) {
                 return false;
             }
+        }
+
+        // Handle resetting before loop_once since it relies on queue state
+        if ($schedule->reset_queue_at_start) {
+            $this->resetQueueAtBlockStart($playlist, $dateRange, $schedule->reset_queue_recursive);
         }
 
         // Handle "Loop Once" schedule specification.
         if (
             $schedule->loop_once
-            && !$this->shouldPlaylistLoopNow($schedule, $dateRange)
+            && !$this->shouldPlaylistLoopNow($schedule, $dateRange, CarbonImmutable::instance($now))
         ) {
             return false;
         }
@@ -432,9 +475,45 @@ final class Scheduler
         return true;
     }
 
+    private function resetQueueAtBlockStart(
+        StationPlaylist $playlist,
+        DateRange $dateRange,
+        bool $recursive
+    ): void {
+        if (!in_array($playlist->source, [PlaylistSources::Songs, PlaylistSources::Playlists], true)) {
+            return;
+        }
+
+        // If playlist has been played in this window we shoudln't reset it again
+        if ($dateRange->contains($playlist->played_at)) {
+            return;
+        }
+
+        // One second before start so "queue_reset_at outside window" check still works after reset
+        $resetAt = $dateRange->start->subSecond();
+
+        if ($playlist->queue_reset_at !== null && $playlist->queue_reset_at >= $resetAt) {
+            return;
+        }
+
+        $this->logger->debug(
+            'Resetting playlist queue at schedule block start.',
+            ['reset_at' => $resetAt]
+        );
+
+        if ($playlist->source === PlaylistSources::Songs) {
+            $this->spmRepo->resetQueue($playlist, $resetAt);
+        } elseif ($recursive) {
+            $this->queueResetter->resetPlaylistGroupAndNestedMembers($playlist, $resetAt);
+        } else {
+            $this->spRepo->resetPlaylistGroupQueue($playlist, $resetAt);
+        }
+    }
+
     private function shouldPlaylistLoopNow(
         StationSchedule $schedule,
-        DateRange $dateRange
+        DateRange $dateRange,
+        CarbonImmutable $now
     ): bool {
         $this->logger->debug('Checking if playlist should loop now.');
 
@@ -463,14 +542,14 @@ final class Scheduler
                 : $this->spmRepo->isQueueCompletelyFilled($playlist);
 
             if ((!$isQueueFilled || $isQueueEmpty) && !$hasCuedPlaylistMedia) {
-                $now = $dateRange->start->subSecond();
+                $resetAt = $dateRange->start->subSecond();
 
-                $this->logger->debug('Resetting playlist queue with now override', [$now]);
+                $this->logger->debug('Resetting playlist queue with now override', [$resetAt]);
 
                 if (PlaylistSources::Playlists === $playlist->source) {
-                    $this->spRepo->resetPlaylistGroupQueue($playlist, $now);
+                    $this->spRepo->resetPlaylistGroupQueue($playlist, $resetAt);
                 } else {
-                    $this->spmRepo->resetQueue($playlist, $now);
+                    $this->spmRepo->resetQueue($playlist, $resetAt);
                 }
 
                 $isQueueEmpty = false;
@@ -479,9 +558,9 @@ final class Scheduler
             $this->logger->debug('Resetting playlist queue.');
 
             if (PlaylistSources::Playlists === $playlist->source) {
-                $this->spRepo->resetPlaylistGroupQueue($playlist);
+                $this->spRepo->resetPlaylistGroupQueue($playlist, $now);
             } else {
-                $this->spmRepo->resetQueue($playlist);
+                $this->spmRepo->resetQueue($playlist, $now);
             }
 
             $isQueueEmpty = false;
@@ -601,5 +680,30 @@ final class Scheduler
         $playOnceDays = $schedule->days;
         return empty($playOnceDays)
             || in_array($dayToCheck, $playOnceDays, true);
+    }
+
+    private function isScheduleStartingBetween(
+        Station $station,
+        CarbonImmutable $from,
+        CarbonImmutable $until
+    ): bool {
+        $stationTz = $station->getTimezoneObject();
+
+        foreach ($station->playlists as $playlist) {
+            if (!$playlist->is_enabled) {
+                continue;
+            }
+
+            foreach ($playlist->schedule_items as $scheduleItem) {
+                if (
+                    !$this->shouldSchedulePlayNow($scheduleItem, $stationTz, $from, excludeSpecialRules: true)
+                    && $this->shouldSchedulePlayNow($scheduleItem, $stationTz, $until, excludeSpecialRules: true)
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

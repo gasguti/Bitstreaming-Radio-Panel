@@ -24,9 +24,12 @@ use App\Tests\Module;
 use FunctionalTester;
 use Psr\Container\ContainerInterface;
 use RuntimeException;
+use Symfony\Component\Filesystem\Filesystem;
 
 abstract class CestAbstract
 {
+    protected const string TEST_SONG_PATH = '/var/azuracast/www/resources/error.mp3';
+
     protected ContainerInterface $di;
 
     protected Environment $environment;
@@ -132,7 +135,7 @@ abstract class CestAbstract
             ]
         );
 
-        $stationId = $I->grabDataFromResponseByJsonPath('id');
+        $stationId = $I->grabDataFromResponseByJsonPath('$.id');
         $this->test_station = $this->em->find(Station::class, $stationId[0]);
     }
 
@@ -155,28 +158,42 @@ abstract class CestAbstract
         throw new RuntimeException('Test station is not established.');
     }
 
-    protected function uploadTestSong(): StationMedia
+    protected function uploadTestSong(string $destPath = 'test.mp3'): StationMedia
     {
         $testStation = $this->getTestStation();
-
-        $songSrc = '/var/azuracast/www/resources/error.mp3';
 
         $storageLocation = $testStation->media_storage_location;
 
         $storageLocationRepo = $this->di->get(StorageLocationRepository::class);
         $storageFs = $storageLocationRepo->getAdapter($storageLocation)->getFilesystem();
 
-        $storageFs->upload($songSrc, 'test.mp3');
+        $storageFs->upload(self::TEST_SONG_PATH, $destPath);
 
         /** @var MediaProcessor $mediaProcessor */
         $mediaProcessor = $this->di->get(MediaProcessor::class);
 
-        $media = $mediaProcessor->process($storageLocation, 'test.mp3');
+        $media = $mediaProcessor->process($storageLocation, $destPath);
         if ($media === null) {
             throw new RuntimeException('Failed to process the test song.');
         }
 
         return $media;
+    }
+
+    protected function withMediaStorageUnmounted(callable $callback): void
+    {
+        $mediaPath = $this->getTestStation()->media_storage_location->getFilteredPath();
+        $unmountedPath = "{$mediaPath}.unmounted";
+
+        $filesystem = new Filesystem();
+        $filesystem->rename($mediaPath, $unmountedPath);
+
+        try {
+            $callback();
+        } finally {
+            $filesystem->remove($mediaPath);
+            $filesystem->rename($unmountedPath, $mediaPath);
+        }
     }
 
     protected function _cleanTables(): void
@@ -225,7 +242,7 @@ abstract class CestAbstract
 
         $I->seeResponseCodeIs(200);
 
-        $newRecord = $I->grabDataFromResponseByJsonPath('links.self');
+        $newRecord = $I->grabDataFromResponseByJsonPath('$.links.self');
         $newRecordSelfLink = $newRecord[0];
 
         // Get single record.

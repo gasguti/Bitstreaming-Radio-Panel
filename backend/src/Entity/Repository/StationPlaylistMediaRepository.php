@@ -28,7 +28,8 @@ final class StationPlaylistMediaRepository extends Repository
     protected string $entityClass = StationPlaylistMedia::class;
 
     public function __construct(
-        private readonly StationQueueRepository $queueRepo
+        private readonly StationQueueRepository $queueRepo,
+        private readonly StationPlaylistRepository $playlistRepo
     ) {
     }
 
@@ -66,9 +67,11 @@ final class StationPlaylistMediaRepository extends Repository
         }
 
         $added = [];
-
         foreach ($playlists as $playlistId => $weight) {
-            $playlist = $this->em->find(StationPlaylist::class, $playlistId);
+            $playlist = $this->playlistRepo->findForStation(
+                $playlistId,
+                $station
+            );
             if (!($playlist instanceof StationPlaylist)) {
                 continue;
             }
@@ -336,18 +339,6 @@ final class StationPlaylistMediaRepository extends Repository
         $this->em->flush();
     }
 
-    public function resetAllQueues(Station $station): void
-    {
-        $now = Time::nowUtc();
-
-        foreach ($station->playlists as $playlist) {
-            if (PlaylistSources::Songs !== $playlist->source) {
-                continue;
-            }
-
-            $this->resetQueue($playlist, $now);
-        }
-    }
 
     /**
      * @return StationPlaylistQueue[]
@@ -439,6 +430,14 @@ final class StationPlaylistMediaRepository extends Repository
             ->getSingleScalarResult();
 
         return $notQueuedMediaCount === $totalMediaCount;
+    }
+
+    public function findByPlaylistAndMedia(StationPlaylist $playlist, StationMedia $media): ?StationPlaylistMedia
+    {
+        return $this->em->getRepository(StationPlaylistMedia::class)->findOneBy([
+            'playlist' => $playlist,
+            'media' => $media,
+        ]);
     }
 
     public function isMediaInPlaylist(StationMedia $media, StationPlaylist $playlist): bool

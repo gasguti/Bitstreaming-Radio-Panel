@@ -19,10 +19,14 @@ The **same** fixtures are executed by two harnesses, both using the real (not mo
   - Fast, no database involved
   - Hydrates an in-memory entity store from the dumped data
   - Runs against fake repositories that emulate the repositories behaviour
+  - Defers writes like Doctrine so picks only become visible to the fake queries after a flush
+  - Fake queue resets follow repository methods exactly
+    - Resync after the bulk write works by refreshing the live entities from the committed rows
 - **Integration** (`tests/Functional/AutoDjIntegrationCest.php`)
   - Authoritative tests against the database
   - Imports the dump into a test station
     - Re-linking existing media, or generating silent placeholders via ffmpeg
+  - Slow, tagged with the `autodj` group so it can be skipped
 
 If the two harnesses disagree on a case, that is a fake-vs-reality drift bug to fix and the integration suites result is most likely correct.
 
@@ -98,6 +102,9 @@ For a quick reference example of the scenario format see the following .json str
       "expect_sequence": [
         {
           "now": "2018-01-15T12:30:00+00:00",
+          "playlist_enabled_by_ref": {
+            "<playlistRef>": false
+          },
           "mode": "exact",
           "interrupting": false,
           "playlist_ref": "<playlistRef>",
@@ -146,6 +153,7 @@ For a quick reference example of the scenario format see the following .json str
   - one step per successive build
   - per step:
     - `now` (optional, advances the frozen clock)
+    - `playlist_enabled_by_ref` (optional, map of playlist ref to enabled state, applied and committed before the build to model a playlist being toggled between builds)
     - `mode` (`exact` | `membership` | `none`, default `exact`)
     - `interrupting` (run as an interrupting build)
     -  `playlist_ref` / `media_ref` (exact match)
@@ -184,6 +192,10 @@ Each case carries one or more expectation blocks, run by different test classes:
   - Each step is one successive build
     - State (played_at, queue position, consecutive plays, history) advances between steps, so a sequence verifies a real run of picks
     - A single expected track is just a one-step sequence
+- `simulation`
+  - Runs consecutive builds over a span of hours and asserts aggregate statistics
+    - Run by `QueueBuilderSimulationTest`, in-memory only
+  - See [Simulation](#simulation)
 
 A fixture may contain both scheduler and sequence expectations.
 
@@ -199,10 +211,18 @@ Unless noted, every item below behaves identically in-memory and in integration.
     - per-media `is_queued` / `last_played`
     - group-member `is_queued` / `consecutive_plays_count` / `last_played`
     - cued media, queue history & requests
+- **Deferred writes**
+  - A build's state changes are committed after the build, so queries inside it see the state as of the last commit
+  - Commit points: after each build, after each slot of a merged group block, inside every queue reset
+  - A queue reset rewrites the committed rows and refreshes the entities from them, dropping any pending change on those rows
+  - A column is deferred when the AutoDJ code reads it through SQL (a `WHERE`, an `ORDER BY` or a scalar projection), and stays live when it reads it off a managed entity
+  - Limitation: the in-memory flush writes every tracked column, Doctrine only the changed ones
+    - The two agree because every bulk write is followed by a resync, in-memory as in the repositories
 - **Station-level dump fields**
   - `station.timezone` (schedule windows evaluate in station-local time)
   - `station.requests_only_via_playlists`
   - and the request settings `station.request_delay` / `station.request_threshold`
+  - `station.backend_config` (`duplicate_prevention_time_range`, `duplicate_prevention_artist_time_range`, `autodj_queue_length`, `crossfade`), merged into the station defaults
 - **Nested groups**
   - Supported to any depth (a group whose member is itself a playlist group)
   - Every group, top-level or nested, honors its own `order` and consecutive-plays rotation.
@@ -211,12 +231,26 @@ Unless noted, every item below behaves identically in-memory and in integration.
     - `Advanced`/`custom` members are never auto-selected
     - windowed types respect their windows
   - ineligible members are skipped so the group advances
+  - Disabled members are never selected and are treated as played until the next group reset
   - Members with their own schedule also play standalone via the top-level rotation:
     - only while no ancestor-group chain is scheduled (the group takes precedence)
     - a group without schedule items is as always active
+    - a disabled group anywhere in the chain doesn't take precedence, so the member plays standalone
     - members without their own schedule are only reachable through their groups
 - **History-based gating**
-  - Built entries, cued media, and seeded `queue_history` all become unplayed queue rows that feed the OncePerXSongs window and duplicate prevention
+  - Built rows get their expected play time, visibility and played state the way the AutoDJ `Queue` assigns them:
+    - the play time is the build's `now`, following rows of a multi-row build are spaced by track length minus the crossfade overlap
+    - when a schedule window of an enabled playlist starts within `Scheduler::SCHEDULE_START_TOLERANCE_SECONDS` after `now`, a non-interrupting build checks schedules at the end of that span
+      - The rows keep `now` as their play time
+    - jingle rows are hidden
+    - rows of an interrupting build are marked played as soon as they are built
+  - Seeded `queue_history` entries are played rows at their timestamps
+    - Cued media and built rows stay unplayed unless a [simulation](#simulation) marks them played
+  - Duplicate prevention reads every unplayed row and played rows only while they are inside the duplicate prevention window
+    - Tracks and titles are always checked against the rows inside `duplicate_prevention_time_range`
+    - Artists are checked against the rows inside `duplicate_prevention_artist_time_range` when it is set
+  - Only unplayed rows count as cued (the loop-once and single-track rules)
+  - The OncePerXSongs window reads all rows regardless of played state
   - Cued and freshly built rows rank newer than any seeded history
   - A `queue_history` entry with a `media_ref` gets a faithful `song_id` (needed for
     same-track matching)
@@ -224,6 +258,9 @@ Unless noted, every item below behaves identically in-memory and in integration.
     matching
     - Per-entry `is_visible` and `playlist_ref` drive the OncePerXSongs visibility window
     - Integration also mirrors `queue_history` into `SongHistory`, since the real recently-played check reads that table
+  - A playlist group's OncePerXSongs window counts plays of its members at any nesting depth
+    - Queue rows record the member and never the group
+    - A member that also plays standalone counts against its group's window
 - **Requests**
   - Each `runtime.requests` entry becomes a real request that drives the request-playback path:
     - The global request queue and the `Requests`-source playlist
@@ -232,6 +269,27 @@ Unless noted, every item below behaves identically in-memory and in integration.
     - The `station.requests_only_via_playlists` routes between the two:
       - When `true` the global queue is disabled and only a due `Requests`-source playlist serves requests
       - When `false` a due `Requests`-source playlist still preempts the global queue, with the global queue as the fallback outside that playlist's schedule
+        - A `Requests`-source playlist only preempts while it can actually play: on its own like any top-level playlist, or as a group member through a chain of enabled groups inside their schedule windows
+        - The chain ends early at a group with its own schedule that its parent doesn't cover, since that group plays on its own
+        - A member of several groups only needs one of them to be able to play
+        - A member of a disabled group, or of a group outside its schedule window, leaves the global queue running
+          - The same goes for a `loop_once` group that has already looped within its window
+        - A member of a group between its interval plays (once per X songs / minutes / hour) still controls the request queue
+          - Requests then wait for the group's next play, so the group paces them
+          - `Requests`-source playlists are always Standard type, so a parent group is the only place an interval can apply to them
+  - A group slot with `allowed_requests: none` stops a `Requests`-source playlist below it from serving requests while the group holding the slot can play
+    - It can play on its own when it has a schedule that no parent covers, or through a scheduled root that can play
+    - It can't play while its own schedule or interval rules make groups skip it, even if a parent plays
+    - The rule doesn't apply while the group holding the slot, or any group above it, is disabled
+    - With several parents, one enabled chain up to a root that can play is enough to block
+  - A scheduled group that can play also checks its members' `allowed_requests` before the global queue plays a request
+    - Sequential and shuffle groups check the next member they would play, random groups check every enabled member that can play now
+    - Members a group pass skips for their own schedule or interval rules don't count
+    - Once every queued member is skipped, the next member comes from a new cycle, unless the group loops once
+      - A new shuffled cycle can start with any member, so all of them are checked
+      - Merged groups start it in the same build too
+    - A permitted request takes the place of that next member
+      - Members a pass would skip before it are marked played as well, so they don't come back later in the cycle
   - A `Requests`-source member inside a merged group serves multiple requests per block:
     - A `consecutive_plays: N` member serves up to N requests back to back
     - A `play_full_cycle` member drains all currently playable requests before advancing
@@ -245,10 +303,27 @@ Unless noted, every item below behaves identically in-memory and in integration.
 - **Playlist `backend_options`**
   - The `interrupt` restricts a playlist to interrupting builds only (set `interrupting: true` on the step)
   - The `single_track` & schedule `loop_once` drive the scheduled-window special rules
+  - The schedule `reset_queue_at_start` resets the playlist's own queue once when its window first becomes active (`queue_reset_at` = window start minus one second)
+    - The `reset_queue_recursive` extends that to nested groups and songs members of a playlist group
+      - Each nested member is reset once, also when the playlist group reaches it on several paths
+      - A member row with `preserve_queue_on_recursive_reset` keeps the queue of its member
+        - A kept playlist group also keeps its own rotation and the queues of all its nested members
+        - A playlist has one queue for all of its groups, so keeping it takes precedence over resetting it
+          - A playlist is kept when any marked row leads to it, directly or through a kept playlist group
+          - An unmarked row that also leads to it does not change this
+        - The kept member's slot in its parent group's rotation is still re-queued
+        - The Scheduler ignores the flag without `reset_queue_recursive`
+        - A member's own schedule reset is not affected
+      - When a playlist group lists the same member twice, leave that pair out of `runtime.group_members`
+        - Both rows then start fresh: queued, never played, no consecutive plays
+        - The member's song state can still be seeded through `runtime.playlist_media`
+        - A `<containerRef>:<memberRef>` key matches only one of the two rows
+          - The two harnesses pick different rows, so the modes would start from different states
   - The `merge` on a songs playlist cues the entire playlist in one build
   - The `merge` on a playlist group cues one full rotation pass as a single block per build
     - Sequential/shuffle groups keep picking until the rotation queue empties once (a `consecutive_plays` slot contributes that many tracks, a `play_full_cycle` member its whole remaining cycle; for a `Requests`-source member that cycle is the currently playable request queue)
     - Random groups take one randomized pass with one pick per eligible member (a `play_full_cycle` `Requests`-source member therefore serves only one request per random pass)
+    - When every member left in the queue is skipped, the block starts a new cycle right away, like a regular group pass, with the same duplicate prevention
     - Assert blocks with the step-level `entries` list
 - **Remote stream playlists are excluded from queueing**
   - A playlist may set `config.source: "remote_url"` with `config.remote_type`
@@ -277,6 +352,74 @@ Unless noted, every item below behaves identically in-memory and in integration.
     - Or set `station.request_delay: 0` and pin `timestamp` to exercise the "delay not yet satisfied" branch
   - The recently-played threshold is deterministic given seeded `queue_history`
 
+## Simulation
+
+A case with a `simulation` block runs the in-memory harness for hours or days in a row instead of asserting single picks. It is meant for long-run behaviour such as fairness and repeat patterns, e.g. a user report of a rotation that repeats every day.
+
+```json
+{
+  "name": "unique-case-name",
+  "now": "2026-09-07T00:00:00+02:00",
+  "seed": 12345,
+  "simulation": {
+    "measured_hours": 96,
+    "history_hours": 24,
+    "measure_playlists": ["<playlistRef>", "..."],
+    "backend_config": {
+      "duplicate_prevention_time_range": 120
+    },
+    "expect": {
+      "measured_play_count": 1200,
+      "min_repeat_interval_minutes": 120,
+      "max_repeat_share_near_window": 0.5,
+      "max_repeated_pair_share": 0.02,
+      "max_never_played_share": 0.05
+    }
+  }
+}
+```
+
+- `now` is the start of the run and `seed` seeds `mt_rand`, which makes the whole run reproducible
+- `measured_hours`
+  - length of the measured span in hours, counted from the end of `history_hours`
+  - the span is split into blocks of the duplicate prevention window, counted from the start of measuring
+    - a rotation that loops repeats with the window as its period, so one block covers one loop
+    - blocks and `max_repeat_share_near_window` always use `duplicate_prevention_time_range`, also when an artist time range is set
+    - the last block is partial when the span is not a multiple of the window
+    - `max_repeated_pair_share` needs at least 2 blocks
+- `history_hours`
+  - hours simulated before measuring starts, to build up queue history until the duplicate prevention window is filled
+  - these plays are not measured, but still count as a track's previous play
+- `measure_playlists`
+  - only plays of these playlists are measured, which keeps jingles and other interruptions out of the statistics
+- `backend_config`
+  - merged into the station `backend_config` from the dump
+  - allows differential cases (e.g. a smaller window or an artist time range) against the same dump
+- `expect` needs at least one of:
+  - `measured_play_count`: exact number of measured plays (checks clock advance, crossfade and the start of measuring)
+  - `min_repeat_interval_minutes`: no measured track may repeat sooner (fails when nothing repeats at all)
+  - `max_repeat_share_near_window`: share of repeat intervals within 60 minutes of the duplicate prevention window
+  - `max_repeated_pair_share`: share of consecutive measured plays in one block that also followed each other in the previous block
+  - `max_never_played_share`: share of the measured playlists' tracks without any measured play
+
+What the run models:
+
+- One build per slot at the slot's start time, the clock then advances by track length minus the crossfade overlap
+- Before each build every row that has started playing is marked played
+- An empty build advances the clock by one minute; more than 20,000 builds fail the case
+
+Every run writes a report before asserting, to `tests/_output/autodj-simulation/<fixture>-<case>`:
+
+- `.plays.csv` with one row per play of the run
+- `.summary.txt` with the settings, each metric next to its expectation, and the statistics behind the metrics
+
+Limitations:
+
+- The `autodj_queue_length` lookahead is not modelled, so no rows are cued ahead of the one being built
+- No requests, skips or listener feedback
+- The pick kind (strict, least recently played because of a repeated title or artist, unfiltered) is read from the log output of the build
+- Runtime grows with the measured hours and the size of the duplicate prevention window, a four-day run over ~500 tracks takes about 10 seconds
+
 ## Adding a new case
 
 1. Capture the setup
@@ -286,8 +429,15 @@ Unless noted, every item below behaves identically in-memory and in integration.
 2. Create `<name>.scenario.json`
    - Set the `now`, any `runtime` overrides, and the expected outcome
 3. Run it
-   - `codecept run Unit AutoDJ` (fast, in-memory)
-   - `codecept run Functional AutoDjIntegrationCest` (DB, integration)
+   - `vendor/bin/codecept run Unit AutoDJ` (fast, in-memory)
+   - `vendor/bin/codecept run Functional AutoDjIntegrationCest` (DB, integration)
 
 Console and `codecept` commands should be run inside the container, e.g.
-`docker exec azuracast codecept run Unit AutoDJ` in order to have the correct environment available.
+`docker exec azuracast vendor/bin/codecept run Unit AutoDJ` in order to have the correct environment available.
+
+`AutoDjIntegrationCest` takes most of the Functional suite's runtime. It is in the `autodj` group, so it can be left out when a change does not touch the AutoDJ.
+
+- `composer codeception-skip-autodj` runs every suite without it
+- `vendor/bin/codecept run -g autodj` runs only the cest
+
+The in-memory tests in `tests/Unit/AutoDJ/` are not in the group and still run.

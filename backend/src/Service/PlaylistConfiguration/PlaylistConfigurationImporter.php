@@ -108,6 +108,7 @@ final class PlaylistConfigurationImporter
             $playlist->is_enabled = $entry->isEnabled;
             $playlist->is_jingle = $entry->isJingle;
             $playlist->avoid_duplicates = $entry->avoidDuplicates;
+            $playlist->preserve_queue_on_restart = $entry->preserveQueueOnRestart;
             $playlist->include_in_requests = $entry->includeInRequests;
             $playlist->include_in_on_demand = $entry->includeInOnDemand;
             $playlist->play_per_songs = $entry->playPerSongs;
@@ -320,6 +321,8 @@ final class PlaylistConfigurationImporter
             $schedule->end_date = $scheduleEntry->endDate;
             $schedule->loop_once = $scheduleEntry->loopOnce;
             $schedule->prevent_requests = $scheduleEntry->preventRequests;
+            $schedule->reset_queue_at_start = $scheduleEntry->resetQueueAtStart;
+            $schedule->reset_queue_recursive = $scheduleEntry->resetQueueRecursive;
 
             $this->em->persist($schedule);
 
@@ -377,6 +380,7 @@ final class PlaylistConfigurationImporter
         array $memberRefsByPlaylist
     ): void {
         $container = $summary->playlistsByRef[$playlistRef];
+        $memberRefsExemptFromNestedReset = $this->getMemberRefsExemptFromNestedReset($memberEntries);
 
         foreach ($memberEntries as $memberEntry) {
             $memberRef = $memberEntry->playlistRef;
@@ -412,6 +416,7 @@ final class PlaylistConfigurationImporter
             $playlistGroup->weight = $memberEntry->weight;
             $playlistGroup->consecutive_plays = max(0, $memberEntry->consecutivePlays);
             $playlistGroup->play_full_cycle = $memberEntry->playFullCycle;
+            $playlistGroup->preserve_queue_on_recursive_reset = isset($memberRefsExemptFromNestedReset[$memberRef]);
 
             $allowedRequests = $memberEntry->allowedRequests;
             if (
@@ -427,6 +432,24 @@ final class PlaylistConfigurationImporter
 
             $summary->membersCreated++;
         }
+    }
+
+    /**
+     * @param PlaylistMemberEntry[] $memberEntries
+     *
+     * @return array<string, true>
+     */
+    private function getMemberRefsExemptFromNestedReset(array $memberEntries): array
+    {
+        $memberRefsExemptFromNestedReset = [];
+
+        foreach ($memberEntries as $memberEntry) {
+            if ($memberEntry->preserveQueueOnRecursiveReset) {
+                $memberRefsExemptFromNestedReset[$memberEntry->playlistRef] = true;
+            }
+        }
+
+        return $memberRefsExemptFromNestedReset;
     }
 
     /**

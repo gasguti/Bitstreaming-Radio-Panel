@@ -88,6 +88,45 @@ final class StationPlaylistRepository extends AbstractStationBasedRepository
         return $queuedPlaylistQuery->getQuery()->execute();
     }
 
+    /**
+     * @return int[]
+     */
+    public function getPlaylistAndNestedMemberIds(StationPlaylist $playlist): array
+    {
+        $resolvedIds = [$playlist->id];
+
+        if ($playlist->source !== PlaylistSources::Playlists) {
+            return $resolvedIds;
+        }
+
+        $memberIdsQuery = $this->em->createQuery(
+            <<<'DQL'
+                SELECT DISTINCT IDENTITY(spg.playlist) AS playlist_id
+                FROM App\Entity\StationPlaylistGroup spg
+                WHERE IDENTITY(spg.playlist_group) IN (:groupIds)
+            DQL
+        );
+
+        $pendingGroupIds = $resolvedIds;
+
+        while ($pendingGroupIds !== []) {
+            $memberIds = array_map(
+                'intval',
+                $memberIdsQuery->setParameter('groupIds', $pendingGroupIds)
+                    ->getSingleColumnResult()
+            );
+
+            $pendingGroupIds = array_values(array_diff($memberIds, $resolvedIds));
+
+            $resolvedIds = [
+                ...$resolvedIds,
+                ...$pendingGroupIds,
+            ];
+        }
+
+        return $resolvedIds;
+    }
+
     public function isPlaylistGroupQueueCompletelyFilled(StationPlaylist $playlist): bool
     {
         if (PlaylistSources::Playlists !== $playlist->source) {
@@ -151,14 +190,20 @@ final class StationPlaylistRepository extends AbstractStationBasedRepository
         }
 
         if (PlaylistOrders::Sequential === $playlist->order) {
-            $this->em->createQuery(
-                <<<'DQL'
-                    UPDATE App\Entity\StationPlaylistGroup spg
-                    SET spg.is_queued = 1, spg.consecutive_plays_count = 0
-                    WHERE spg.playlist_group = :playlistGroup
-                DQL
-            )->setParameter('playlistGroup', $playlist)
-                ->execute();
+            $this->em->wrapInTransaction(
+                function () use ($playlist): void {
+                    $this->em->createQuery(
+                        <<<'DQL'
+                            UPDATE App\Entity\StationPlaylistGroup spg
+                            SET spg.is_queued = 1, spg.consecutive_plays_count = 0
+                            WHERE spg.playlist_group = :playlistGroup
+                        DQL
+                    )->setParameter('playlistGroup', $playlist)
+                        ->execute();
+
+                    $this->unqueueDisabledPlaylistGroupMembers($playlist);
+                }
+            );
         } elseif (PlaylistOrders::Shuffle === $playlist->order) {
             $this->em->wrapInTransaction(
                 function () use ($playlist): void {
@@ -189,6 +234,8 @@ final class StationPlaylistRepository extends AbstractStationBasedRepository
 
                         $weight++;
                     }
+
+                    $this->unqueueDisabledPlaylistGroupMembers($playlist);
                 }
             );
         }
@@ -203,5 +250,25 @@ final class StationPlaylistRepository extends AbstractStationBasedRepository
         $playlist->queue_reset_at = $now;
         $this->em->persist($playlist);
         $this->em->flush();
+    }
+
+    /**
+     * Treat disabled members as played until the next reset
+     */
+    private function unqueueDisabledPlaylistGroupMembers(StationPlaylist $playlist): void
+    {
+        $this->em->createQuery(
+            <<<'DQL'
+                UPDATE App\Entity\StationPlaylistGroup spg
+                SET spg.is_queued = 0
+                WHERE spg.playlist_group = :playlistGroup
+                AND IDENTITY(spg.playlist) IN (
+                    SELECT sp.id
+                    FROM App\Entity\StationPlaylist sp
+                    WHERE sp.is_enabled = 0
+                )
+            DQL
+        )->setParameter('playlistGroup', $playlist)
+            ->execute();
     }
 }

@@ -20,6 +20,7 @@ use App\Service\PlaylistConfiguration\ImportSummary;
 use App\Service\PlaylistConfiguration\PlaylistConfigurationImporter;
 use App\Service\PlaylistConfiguration\Schema\PlaylistConfigurationSchema;
 use App\Tests\AutoDJ\DumpLoader;
+use App\Tests\AutoDJ\ExpectedPlayTime;
 use App\Tests\AutoDJ\Scenario\Enums\ExpectQueueMode;
 use App\Tests\AutoDJ\Scenario\Enums\ScenarioMode;
 use App\Tests\AutoDJ\Scenario\ExpectQueue;
@@ -29,6 +30,7 @@ use App\Tests\AutoDJ\Scenario\ScenarioRuntime;
 use App\Utilities\Types;
 use Carbon\CarbonImmutable;
 use Codeception\Attribute\DataProvider;
+use Codeception\Attribute\Group;
 use Codeception\Example;
 use DateTimeImmutable;
 use FunctionalTester;
@@ -37,6 +39,7 @@ use FunctionalTester;
  * @phpstan-import-type PlaylistConfigurationDump from PlaylistConfigurationSchema
  * @phpstan-import-type ProviderRow from DumpLoader
  */
+#[Group('autodj')]
 final class AutoDjIntegrationCest extends CestAbstract
 {
     /**
@@ -161,6 +164,15 @@ final class AutoDjIntegrationCest extends CestAbstract
                 if ($step->now !== null) {
                     $stepNow = CarbonImmutable::parse($step->now);
                     CarbonImmutable::setTestNow($stepNow);
+                }
+
+                if ($step->playlistEnabledByRef !== []) {
+                    foreach ($step->playlistEnabledByRef as $ref => $isEnabled) {
+                        $playlistsByRef[$ref]->is_enabled = $isEnabled;
+                        $this->em->persist($playlistsByRef[$ref]);
+                    }
+
+                    $this->em->flush();
                 }
 
                 $result = $this->buildNext(
@@ -410,6 +422,10 @@ final class AutoDjIntegrationCest extends CestAbstract
         $station->request_delay = Types::intOrNull($stationData['request_delay'] ?? null) ?? $station->request_delay;
         $station->request_threshold = Types::intOrNull($stationData['request_threshold'] ?? null)
             ?? $station->request_threshold;
+
+        if (isset($stationData['backend_config'])) {
+            $station->backend_config = Types::array($stationData['backend_config']);
+        }
 
         $this->em->persist($station);
     }
@@ -695,7 +711,9 @@ final class AutoDjIntegrationCest extends CestAbstract
         $event = new BuildQueue(
             station: $station,
             expectedCueTime: $now,
-            expectedPlayTime: $now,
+            expectedPlayTime: $interrupting
+                ? $now
+                : $this->di->get(Scheduler::class)->applyScheduleStartTolerance($station, $now),
             isInterrupting: $interrupting
         );
 
@@ -704,6 +722,15 @@ final class AutoDjIntegrationCest extends CestAbstract
             $queueBuilder->calculateNextSong($event);
         }
 
-        return $event->getNextSongs();
+        $nextSongs = $event->getNextSongs();
+
+        ExpectedPlayTime::assignToBuiltRows(
+            $station,
+            $nextSongs,
+            $now,
+            $interrupting
+        );
+
+        return $nextSongs;
     }
 }

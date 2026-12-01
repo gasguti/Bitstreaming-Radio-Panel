@@ -1021,10 +1021,14 @@ final class ConfigWriter implements EventSubscriberInterface
                 $stereoToolLicenseKey = $settings->stereo_tool_license_key;
 
                 if (is_file($stereoToolBinary)) {
-                    $stereoToolProcess = $stereoToolBinary . ' --silent - - -s ' . $stereoToolConfiguration;
+                    $stereoToolProcess = sprintf(
+                        '%s --silent - - -s %s',
+                        $stereoToolBinary,
+                        escapeshellarg($stereoToolConfiguration)
+                    );
 
                     if (!empty($stereoToolLicenseKey)) {
-                        $stereoToolProcess .= ' -k "' . $stereoToolLicenseKey . '"';
+                        $stereoToolProcess .= ' -k ' . escapeshellarg($stereoToolLicenseKey);
                     }
 
                     $stereoToolProcessString = self::toRawString($stereoToolProcess);
@@ -1415,7 +1419,7 @@ final class ConfigWriter implements EventSubscriberInterface
 
         $strVal = mb_convert_encoding($strVal, 'UTF-8');
 
-        return str_replace(['"', "\n", "\t", "\r"], ['\"', '', '', ''], $strVal);
+        return str_replace(['\\', '"', "\n", "\t", "\r"], ['\\\\', '\"', '', '', ''], $strVal);
     }
 
     /**

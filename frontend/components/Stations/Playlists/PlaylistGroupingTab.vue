@@ -15,8 +15,8 @@
                 v-else
                 class="row gx-1 pt-3 overflow-hidden"
             >
-                <div class="col-6">
-                    <h4 class="bg-primary text-bg-primary text-center p-3 mb-0 shadow">
+                <div class="col-6 d-flex flex-column playlist-grouping-column">
+                    <h4 class="bg-primary text-bg-primary text-center p-3 mb-0 shadow flex-shrink-0">
                         {{ $gettext('Playlists') }}
                     </h4>
 
@@ -24,7 +24,7 @@
                         v-if="playlistBreadcrumbs.length"
                         style="--bs-breadcrumb-divider: '>';"
                         aria-label="breadcrumb"
-                        class="border border-3 border-top-0 border-primary p-3 overflow-scroll"
+                        class="border border-3 border-top-0 border-primary p-3 overflow-scroll flex-shrink-0"
                     >
                         <ol class="breadcrumb flex-nowrap m-0">
                             <li class="breadcrumb-item">
@@ -65,7 +65,7 @@
 
                     <ul
                         ref="$playlistList"
-                        class="list-group list-group-flush h-100 shadow"
+                        class="list-group list-group-flush shadow overflow-y-auto min-h-0"
                     >
                         <li
                             v-if="currentPlaylists.length === 0"
@@ -171,13 +171,13 @@
                     </ul>
                 </div>
 
-                <div class="col-6">
-                    <h4 class="bg-primary text-bg-primary text-center p-3 mb-0 shadow">
+                <div class="col-6 d-flex flex-column playlist-grouping-column">
+                    <h4 class="bg-primary text-bg-primary text-center p-3 mb-0 shadow flex-shrink-0">
                         {{ $gettext('Playlist Contents') }}
                     </h4>
                     <div
                         v-if="selectedPlaylist !== undefined"
-                        class="selected-playlist-details border border-3 border-top-0 border-primary p-3 shadow-lg"
+                        class="selected-playlist-details border border-3 border-top-0 border-primary p-3 shadow-lg flex-shrink-0"
                     >
                         <div class="d-flex flex-grow-1 justify-content-between align-items-start">
                             <span class="pr-2 fs-5">{{ selectedPlaylist.name }}</span>
@@ -280,7 +280,7 @@
 
                     <ul
                         ref="$playlistContents"
-                        class="list-group list-group-flush h-100 shadow"
+                        class="list-group list-group-flush shadow overflow-y-auto min-h-0"
                     >
                         <li
                             v-if="selectedPlaylist === undefined"
@@ -323,6 +323,7 @@
                             v-for="(member, index) in playlistMembers"
                             :key="`${selectedPlaylist.id}-${member.id}-${index}`"
                             class="list-group-item"
+                            :class="{'no-drag': !isReorderable}"
                         >
                             <div class="d-flex">
                                 <div class="d-flex flex-column flex-grow-1 min-w-0 gap-2">
@@ -386,6 +387,46 @@
                                         />
                                     </div>
 
+                                    <div
+                                        v-if="supportsPreserveQueueOnRecursiveReset(member)"
+                                        class="mb-2"
+                                    >
+                                        <form-group-checkbox
+                                            :id="`preserve-queue-on-recursive-reset-${index}`"
+                                            :model-value="member.preserve_queue_on_recursive_reset"
+                                            @update:model-value="doUpdatePreserveQueueOnRecursiveReset(member.id, $event)"
+                                            :input-attrs="{
+                                                disabled: saving,
+                                                'aria-describedby': isExemptElsewhere(member)
+                                                    ? `preserve-queue-on-recursive-reset-${index}-description`
+                                                    : undefined,
+                                            }"
+                                        >
+                                            <template #label>
+                                                {{ member.source === PlaylistSources.Playlists
+                                                    ? $gettext('Exempt group and members from nested reset')
+                                                    : $gettext('Exempt from nested reset') }}
+
+                                                <span
+                                                    v-if="isExemptElsewhere(member)"
+                                                    class="text-info ms-1"
+                                                    aria-hidden="true"
+                                                    :title="getExemptElsewhereDescription(member)"
+                                                >
+                                                    <icon-bi-exclamation-circle-fill :class="IconSize.Small" />
+                                                </span>
+                                            </template>
+                                        </form-group-checkbox>
+
+                                        <span
+                                            v-if="isExemptElsewhere(member)"
+                                            :id="`preserve-queue-on-recursive-reset-${index}-description`"
+                                            class="visually-hidden"
+                                        >
+                                            {{ getExemptElsewhereDescription(member) }}
+                                        </span>
+                                    </div>
+
                                     <div class="d-flex justify-content-between align-items-center">
                                         <div class="d-flex align-items-center gap-2">
                                             <span class="badge text-bg-secondary">
@@ -421,7 +462,10 @@
                                             />
                                         </div>
 
-                                        <div class="btn-group btn-group-sm">
+                                        <div
+                                            v-if="isReorderable"
+                                            class="btn-group btn-group-sm"
+                                        >
                                             <button
                                                 v-if="index + 1 < playlistMembers.length"
                                                 type="button"
@@ -476,7 +520,7 @@
 
 <script setup lang="ts">
 import { useDebounceFn } from "@vueuse/core";
-import { ref, useTemplateRef, watch } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 import { useDraggable } from "vue-draggable-plus";
 import Tab from "~/components/Common/Tab.vue";
 import { useNotify } from "~/components/Common/Toasts/useNotify.ts";
@@ -494,12 +538,14 @@ import {
     type StationPlaylistEnriched,
     type StationPlaylistGroupMemberEnriched,
 } from "~/entities/StationPlaylist.ts";
+import { IconSize } from "~/functions/icons.ts";
 import { useAxios } from "~/vendor/axios";
 import { useTranslate } from "~/vendor/gettext";
 import IconBiChevronBarDown from "~icons/bi/chevron-bar-down";
 import IconBiChevronBarUp from "~icons/bi/chevron-bar-up";
 import IconBiChevronDown from "~icons/bi/chevron-down";
 import IconBiChevronUp from "~icons/bi/chevron-up";
+import IconBiExclamationCircleFill from "~icons/bi/exclamation-circle-fill";
 import IconBiFolder from "~icons/bi/folder";
 import IconBiPeople from "~icons/bi/people";
 import IconIcDelete from "~icons/ic/baseline-delete";
@@ -508,6 +554,19 @@ import IconIcHome from "~icons/ic/baseline-home";
 import IconIcLibraryMusic from "~icons/ic/baseline-library-music";
 import IconIcPublic from "~icons/ic/baseline-public";
 import IconIcQueueMusic from "~icons/ic/baseline-queue-music";
+
+interface NestedResetExemption {
+    group: StationPlaylistEnriched;
+    subgroup:
+        | StationPlaylistEnriched
+        | StationPlaylistGroupMemberEnriched
+        | null;
+}
+
+interface NestedMembership {
+    playlistGroup: StationPlaylistEnriched;
+    member: StationPlaylistGroupMemberEnriched;
+}
 
 const props = defineProps<{
     listUrl: string;
@@ -538,11 +597,16 @@ const playlistBreadcrumbs = ref<PlaylistBreadcrumb[]>([]);
 const selectedPlaylist = ref<StationPlaylistEnriched | undefined>(undefined);
 const playlistMembers = ref<StationPlaylistGroupMemberEnriched[]>([]);
 
-watch(selectedPlaylist, (playlist) => {
+watch(selectedPlaylist, (playlist, previousPlaylist) => {
     playlistMembers.value =
         playlist?.source === PlaylistSources.Playlists
             ? [...playlist.playlists]
             : [];
+
+    if (playlist?.id !== previousPlaylist?.id) {
+        debouncedSaveMembers.flush();
+        $playlistContents.value?.scrollTo({ top: 0 });
+    }
 });
 
 watch($playlistList, (element) => {
@@ -563,6 +627,7 @@ watch($playlistList, (element) => {
             weight: 0,
             consecutive_plays: 0,
             play_full_cycle: false,
+            preserve_queue_on_recursive_reset: false,
             allowed_requests: PlaylistGroupAllowedRequests.Any,
         }),
     });
@@ -579,6 +644,7 @@ watch($playlistContents, (element) => {
             put: true,
         },
         filter: ".no-drag",
+        preventOnFilter: false,
         onEnd() {
             void saveMembersForSelected(playlistMembers.value);
         },
@@ -617,6 +683,8 @@ const buildTree = (
                           weight: member.weight,
                           consecutive_plays: member.consecutive_plays ?? 0,
                           play_full_cycle: member.play_full_cycle ?? false,
+                          preserve_queue_on_recursive_reset:
+                              member.preserve_queue_on_recursive_reset ?? false,
                           allowed_requests:
                               member.allowed_requests ??
                               PlaylistGroupAllowedRequests.Any,
@@ -624,6 +692,8 @@ const buildTree = (
                     : {
                           ...member,
                           play_full_cycle: member.play_full_cycle ?? false,
+                          preserve_queue_on_recursive_reset:
+                              member.preserve_queue_on_recursive_reset ?? false,
                           allowed_requests:
                               member.allowed_requests ??
                               PlaylistGroupAllowedRequests.Any,
@@ -709,6 +779,8 @@ const navigateFromBreadcrumb = (breadcrumbIndex: number = 0): void => {
     currentPlaylists.value = resolveCurrentPlaylistsByCreadcrumbs(
         playlistBreadcrumbs.value,
     );
+
+    $playlistList.value?.scrollTo({ top: 0 });
 };
 
 const enterPlaylistGroup = (playlist: StationPlaylistEnriched): void => {
@@ -722,6 +794,8 @@ const enterPlaylistGroup = (playlist: StationPlaylistEnriched): void => {
     }
 
     currentPlaylists.value = resolvedPlaylists as StationPlaylistEnriched[];
+
+    $playlistList.value?.scrollTo({ top: 0 });
 
     playlistBreadcrumbs.value.push({
         id: playlist.id,
@@ -766,10 +840,32 @@ const isAssignable = (playlist: StationPlaylistEnriched): boolean => {
 const hasButtons = (playlist: StationPlaylistEnriched): boolean =>
     isAssignable(playlist) || playlist.source === PlaylistSources.Playlists;
 
+const isReorderable = computed<boolean>(
+    () => selectedPlaylist.value?.order === PlaylistOrders.Sequential,
+);
+
 const saveMembersForSelected = async (
     members: StationPlaylistGroupMemberEnriched[],
 ): Promise<void> => {
-    const group = selectedPlaylist.value;
+    debouncedSaveMembers.cancel();
+
+    await saveMembers(selectedPlaylist.value, members);
+};
+
+const debouncedSaveMembers = useDebounceFn(
+    (
+        group: StationPlaylistEnriched | undefined,
+        members: StationPlaylistGroupMemberEnriched[],
+    ) => {
+        return saveMembers(group, members);
+    },
+    1500,
+);
+
+const saveMembers = async (
+    group: StationPlaylistEnriched | undefined,
+    members: StationPlaylistGroupMemberEnriched[],
+): Promise<void> => {
     if (!group?.links.members) {
         return;
     }
@@ -782,21 +878,24 @@ const saveMembersForSelected = async (
                 weight: index + 1,
                 consecutive_plays: member.consecutive_plays ?? 0,
                 play_full_cycle: member.play_full_cycle ?? false,
+                preserve_queue_on_recursive_reset:
+                    member.preserve_queue_on_recursive_reset ?? false,
                 allowed_requests:
                     member.allowed_requests ?? PlaylistGroupAllowedRequests.Any,
             })),
         });
 
-        const savedId = group.id;
-        const savedBreadcrumbs = [...playlistBreadcrumbs.value];
-
         await fetchAndBuildPlaylists();
 
-        currentPlaylists.value =
-            resolveCurrentPlaylistsByCreadcrumbs(savedBreadcrumbs);
-        selectedPlaylist.value = playlists.value.find(
-            (playlist) => playlist.id === savedId,
+        const selectedPlaylistId = selectedPlaylist.value?.id;
+
+        currentPlaylists.value = resolveCurrentPlaylistsByCreadcrumbs(
+            playlistBreadcrumbs.value,
         );
+
+        selectedPlaylist.value = playlists.value.find((playlist) => {
+            return playlist.id === selectedPlaylistId;
+        });
 
         notifySuccess($gettext("Playlist group updated."));
     } catch {
@@ -805,12 +904,6 @@ const saveMembersForSelected = async (
         saving.value = false;
     }
 };
-
-const debouncedSaveMembers = useDebounceFn(
-    (members: StationPlaylistGroupMemberEnriched[]) =>
-        saveMembersForSelected(members),
-    1500,
-);
 
 const doAssign = async (playlist: StationPlaylistEnriched): Promise<void> => {
     const group = selectedPlaylist.value;
@@ -824,6 +917,7 @@ const doAssign = async (playlist: StationPlaylistEnriched): Promise<void> => {
         weight: group.playlists.length + 1,
         consecutive_plays: 0,
         play_full_cycle: false,
+        preserve_queue_on_recursive_reset: false,
         allowed_requests: PlaylistGroupAllowedRequests.Any,
         source: playlist.source,
         order: playlist.order,
@@ -884,7 +978,7 @@ const doUpdateConsecutivePlays = (
     updated[index] = { ...updated[index], consecutive_plays: consecutivePlays };
     playlistMembers.value = updated;
 
-    void debouncedSaveMembers(updated);
+    void debouncedSaveMembers(selectedPlaylist.value, updated);
 };
 
 const isFullCyclePlayable = (
@@ -912,8 +1006,225 @@ const doUpdatePlayFullCycle = (index: number, value: boolean | null): void => {
     };
     playlistMembers.value = updated;
 
-    void debouncedSaveMembers(updated);
+    void debouncedSaveMembers(selectedPlaylist.value, updated);
 };
+
+const supportsPreserveQueueOnRecursiveReset = (
+    member: StationPlaylistGroupMemberEnriched,
+): boolean => {
+    return [PlaylistSources.Songs, PlaylistSources.Playlists].includes(
+        member.source as PlaylistSources,
+    );
+};
+
+const doUpdatePreserveQueueOnRecursiveReset = (
+    memberId: number,
+    value: boolean | null,
+): void => {
+    const updated = playlistMembers.value.map((member) => {
+        if (member.id !== memberId) {
+            return member;
+        }
+
+        return {
+            ...member,
+            preserve_queue_on_recursive_reset: value ?? false,
+        };
+    });
+    playlistMembers.value = updated;
+
+    void debouncedSaveMembers(selectedPlaylist.value, updated);
+};
+
+const isExemptElsewhere = (
+    member: StationPlaylistGroupMemberEnriched,
+): boolean => {
+    return (
+        !member.preserve_queue_on_recursive_reset &&
+        nestedResetExemptionsByMemberId.value.has(member.id)
+    );
+};
+
+const getExemptElsewhereDescription = (
+    member: StationPlaylistGroupMemberEnriched,
+): string => {
+    const exemptions =
+        nestedResetExemptionsByMemberId.value.get(member.id) ?? [];
+
+    if (exemptions.length === 1) {
+        return getSingleExemptionDescription(exemptions[0]);
+    }
+
+    return [
+        $gettext(
+            "Already exempt in these groups, so its queue is kept whenever one of them is reset:",
+        ),
+        ...exemptions.map((exemption) => {
+            return `- ${getExemptionListEntry(exemption)}`;
+        }),
+    ].join("\n");
+};
+
+const getSingleExemptionDescription = (
+    exemption: NestedResetExemption,
+): string => {
+    if (exemption.subgroup === null) {
+        return $gettext(
+            'Already exempt in "%{group}", so its queue is kept whenever that group is reset.',
+            { group: exemption.group.name },
+        );
+    }
+
+    if (isSelectedGroup(exemption.group)) {
+        return $gettext(
+            'Already exempt through "%{subgroup}", so its queue is kept whenever this group is reset.',
+            { subgroup: exemption.subgroup.name },
+        );
+    }
+
+    return $gettext(
+        'Already exempt in "%{group}" through "%{subgroup}", so its queue is kept whenever that group is reset.',
+        {
+            group: exemption.group.name,
+            subgroup: exemption.subgroup.name,
+        },
+    );
+};
+
+const getExemptionListEntry = (exemption: NestedResetExemption): string => {
+    if (exemption.subgroup === null) {
+        return `"${exemption.group.name}"`;
+    }
+
+    if (isSelectedGroup(exemption.group)) {
+        return $gettext('This group through "%{subgroup}"', {
+            subgroup: exemption.subgroup.name,
+        });
+    }
+
+    return $gettext('"%{group}" through "%{subgroup}"', {
+        group: exemption.group.name,
+        subgroup: exemption.subgroup.name,
+    });
+};
+
+const nestedResetExemptionsByMemberId = computed(() => {
+    const exemptionsByMemberId = new Map<number, NestedResetExemption[]>();
+
+    for (const playlistGroup of playlistGroupsById.value.values()) {
+        for (const [memberId, exemption] of getNestedResetExemptionsOfGroup(
+            playlistGroup,
+        )) {
+            exemptionsByMemberId.set(memberId, [
+                ...(exemptionsByMemberId.get(memberId) ?? []),
+                exemption,
+            ]);
+        }
+    }
+
+    return exemptionsByMemberId;
+});
+
+const getNestedResetExemptionsOfGroup = (
+    playlistGroup: StationPlaylistEnriched,
+): Map<number, NestedResetExemption> => {
+    const exemptionsByMemberId = new Map<number, NestedResetExemption>();
+
+    for (const membership of getNestedMemberships(playlistGroup)) {
+        const member = membership.member;
+
+        if (!member.preserve_queue_on_recursive_reset) {
+            continue;
+        }
+
+        if (membership.playlistGroup.id === playlistGroup.id) {
+            exemptionsByMemberId.set(member.id, {
+                group: playlistGroup,
+                subgroup: null,
+            });
+        } else if (!exemptionsByMemberId.has(member.id)) {
+            exemptionsByMemberId.set(member.id, {
+                group: playlistGroup,
+                subgroup: membership.playlistGroup,
+            });
+        }
+
+        for (const nestedMemberId of getNestedMemberIds(member.id)) {
+            if (!exemptionsByMemberId.has(nestedMemberId)) {
+                exemptionsByMemberId.set(nestedMemberId, {
+                    group: playlistGroup,
+                    subgroup: member,
+                });
+            }
+        }
+    }
+
+    return exemptionsByMemberId;
+};
+
+const getNestedMemberIds = (playlistGroupId: number): number[] => {
+    const playlistGroup = playlistGroupsById.value.get(playlistGroupId);
+
+    if (playlistGroup === undefined) {
+        return [];
+    }
+
+    return getNestedMemberships(playlistGroup).map((membership) => {
+        return membership.member.id;
+    });
+};
+
+const getNestedMemberships = (
+    playlistGroup: StationPlaylistEnriched,
+): NestedMembership[] => {
+    const nestedMemberships: NestedMembership[] = [];
+    const visitedGroupIds = new Set<number>([playlistGroup.id]);
+    const pendingGroups = [playlistGroup];
+
+    for (let index = 0; index < pendingGroups.length; index++) {
+        const group = pendingGroups[index];
+
+        for (const member of getMembersIncludingUnsavedChanges(group)) {
+            nestedMemberships.push({
+                playlistGroup: group,
+                member: member,
+            });
+
+            const memberGroup = playlistGroupsById.value.get(member.id);
+
+            if (memberGroup !== undefined && !visitedGroupIds.has(member.id)) {
+                visitedGroupIds.add(member.id);
+                pendingGroups.push(memberGroup);
+            }
+        }
+    }
+
+    return nestedMemberships;
+};
+
+const getMembersIncludingUnsavedChanges = (
+    playlistGroup: StationPlaylistEnriched,
+): StationPlaylistGroupMemberEnriched[] => {
+    return isSelectedGroup(playlistGroup)
+        ? playlistMembers.value
+        : playlistGroup.playlists;
+};
+
+const isSelectedGroup = (playlistGroup: StationPlaylistEnriched): boolean => {
+    return playlistGroup.id === selectedPlaylist.value?.id;
+};
+
+const playlistGroupsById = computed(() => {
+    return new Map(
+        playlists.value
+            .filter((playlist) => {
+                return playlist.source === PlaylistSources.Playlists;
+            })
+            .map((playlistGroup) => {
+                return [playlistGroup.id, playlistGroup];
+            }),
+    );
+});
 
 const getAllowedRequestsOptions = (
     member: StationPlaylistGroupMemberEnriched,
@@ -946,11 +1257,21 @@ const doUpdateAllowedRequests = (index: number, value: string | null): void => {
     };
     playlistMembers.value = updated;
 
-    void debouncedSaveMembers(updated);
+    void debouncedSaveMembers(selectedPlaylist.value, updated);
 };
 </script>
 
 <style lang="scss" scoped>
+$playlist-grouping-column-min-height: 20rem;
+$playlist-grouping-column-viewport-offset: 21rem;
+
+.playlist-grouping-column {
+    max-height: max(
+        $playlist-grouping-column-min-height,
+        calc(100vh - #{$playlist-grouping-column-viewport-offset})
+    );
+}
+
 .breadcrumb-item + .breadcrumb-item::before {
     float: none;
 }
@@ -980,6 +1301,10 @@ const doUpdateAllowedRequests = (index: number, value: string | null): void => {
 
 .min-w-0 {
     min-width: 0;
+}
+
+.min-h-0 {
+    min-height: 0;
 }
 
 .sortable-ghost {

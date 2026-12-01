@@ -283,9 +283,8 @@ export interface ApiAdminDebugQueue {
         | "high_priority"
         | "normal_priority"
         | "low_priority"
-        | "search_index"
         | "media"
-        | "podcast_media";
+        | "backup";
     count: number;
     url: string;
 }
@@ -296,6 +295,8 @@ export interface ApiAdminDebugStation {
     clearQueueUrl: string;
     getNextSongUrl: string;
     getNowPlayingUrl: string;
+    clearComputedAutoCueUrl: string;
+    syncMediaAllowEmptyStorageUrl: string;
 }
 
 export interface ApiAdminDebugLogEntry {
@@ -596,6 +597,8 @@ export interface ApiAdminVueBackupProps {
 
 export interface ApiAdminVueCustomFieldProps {
     autoAssignTypes: Record<string, string>;
+    /** Alternative tag names mapped to the known tag they are saved as. */
+    autoAssignAliases: Record<string, string>;
 }
 
 export interface ApiAdminVuePermissionsProps {
@@ -1171,6 +1174,11 @@ export interface ApiPodcastMedia {
     length?: number;
     length_text?: string | null;
     path?: string | null;
+    /**
+     * The file size (in bytes).
+     * @example 19693056
+     */
+    size?: number;
 }
 
 export type ApiResolvableUrl = string;
@@ -1216,6 +1224,11 @@ export type ApiStationMedia = ApiHasSongFields &
          * @example "test.mp3"
          */
         path?: string;
+        /**
+         * The size of the media file in bytes.
+         * @example 4194304
+         */
+        size?: number;
         /**
          * The UNIX timestamp when the database was last modified.
          * @example 1609480800
@@ -1977,7 +1990,7 @@ export type CustomField = HasAutoIncrementId & {
     name: string;
     /** The programmatic name for the field. Can be auto-generated from the full name. */
     short_name?: string;
-    /** An ID3v2 field to automatically assign to this value, if it exists in the media file. */
+    /** The media file tag this field is read from on import and written back to when the media is saved. */
     auto_assign?: string | null;
 };
 
@@ -2451,6 +2464,11 @@ export interface StationBackendConfiguration {
     record_streams_format?: string;
     record_streams_bitrate?: number;
     use_manual_autodj?: boolean;
+    /**
+     * Reset the internal queue of sequential playlists when the station is restarted or its configuration is rewritten.
+     * @example false
+     */
+    reset_sequential_queues_on_restart?: boolean;
     autodj_queue_length?: number;
     dj_mount_point?: string;
     dj_buffer?: number;
@@ -2479,7 +2497,16 @@ export interface StationBackendConfiguration {
      * @format float
      */
     crossfade_smart_margin?: number;
+    /**
+     * The time range (in minutes) of the song history that duplicate prevention checks tracks and titles against, also applies to artists when duplicate_prevention_artist_time_range is not set.
+     * @example 120
+     */
     duplicate_prevention_time_range?: number;
+    /**
+     * The time range (in minutes) of the song history that duplicate prevention checks artists against, uses duplicate_prevention_time_range if set to null.
+     * @example 120
+     */
+    duplicate_prevention_artist_time_range?: number | null;
     performance_mode?: string;
     hls_segment_length?: number;
     hls_segments_in_playlist?: number;
@@ -2661,6 +2688,11 @@ export type StationPlaylist = HasAutoIncrementId & {
     backend_options?: string[];
     /** @example true */
     avoid_duplicates?: boolean;
+    /**
+     * Don't reset this playlist's queue when the station is restarted or its configuration is rewritten.
+     * @example false
+     */
+    preserve_queue_on_restart?: boolean;
     schedule_items?: any[];
     podcasts?: any[];
     playlists?: any[];
@@ -2678,6 +2710,11 @@ export type StationPlaylistGroup = HasAutoIncrementId & {
     consecutive_plays?: number;
     /** @example false */
     play_full_cycle?: boolean;
+    /**
+     * Keep the member's queue on a recursive queue reset of a parent playlist group, also keeps the queues of its nested members. If the same playlist is added to a group more than once, all of its entries share this setting.
+     * @example false
+     */
+    preserve_queue_on_recursive_reset?: boolean;
     allowed_requests?: PlaylistGroupAllowedRequests;
 };
 
@@ -2742,6 +2779,16 @@ export type StationSchedule = HasAutoIncrementId & {
      * @example false
      */
     prevent_requests?: boolean;
+    /**
+     * Reset the playlist's internal queue when this schedule window becomes active.
+     * @example false
+     */
+    reset_queue_at_start?: boolean;
+    /**
+     * Also reset nested playlist groups and member playlists (playlist groups only). Members with preserve_queue_on_recursive_reset keep their queues.
+     * @example false
+     */
+    reset_queue_recursive?: boolean;
 };
 
 /** Station streamers (DJ accounts) allowed to broadcast to a station. */
@@ -2863,7 +2910,7 @@ export type StorageLocation = HasAutoIncrementId & {
     /** The private key pass phrase for SFTP adapters */
     sftpPrivateKeyPassPhrase?: string | null;
     /** @example "120000" */
-    storageQuotaBytes?: any | null;
+    storageQuotaBytes?: any;
     /** @example "50 GB" */
     storageQuota?: string | null;
     /** @example "60000" */
@@ -2871,7 +2918,7 @@ export type StorageLocation = HasAutoIncrementId & {
     /** @example "1 GB" */
     storageUsed?: string;
     /** @example "120000" */
-    storageAvailableBytes?: any | null;
+    storageAvailableBytes?: any;
     /** @example "1 GB" */
     storageAvailable?: string;
 };

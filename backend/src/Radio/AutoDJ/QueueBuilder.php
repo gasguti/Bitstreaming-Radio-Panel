@@ -84,16 +84,13 @@ final class QueueBuilder implements EventSubscriberInterface
             return;
         }
 
-        $recentSongHistoryForDuplicatePrevention = $this->queueRepo->getRecentlyPlayedByTimeRange(
-            $station,
-            $event->getExpectedPlayTime(),
-            $station->backend_config->duplicate_prevention_time_range
-        );
+        $recentSongHistoryForDuplicatePrevention = $this->getRecentSongHistory($event);
 
         $this->logger->debug(
             'AutoDJ recent song playback history',
             [
-                'history_duplicate_prevention' => $recentSongHistoryForDuplicatePrevention,
+                'history_duplicate_prevention' => $recentSongHistoryForDuplicatePrevention->playedTracks,
+                'history_artist_duplicate_prevention' => $recentSongHistoryForDuplicatePrevention->artistPlayedTracks,
             ]
         );
 
@@ -145,6 +142,23 @@ final class QueueBuilder implements EventSubscriberInterface
         }
 
         return $activePlaylistsByType;
+    }
+
+    private function getRecentSongHistory(BuildQueue $event): RecentSongHistory
+    {
+        $station = $event->getStation();
+        $expectedPlayTime = $event->getExpectedPlayTime();
+
+        $timeRange = $station->backend_config->duplicate_prevention_time_range;
+        $artistTimeRange = $station->backend_config->getDuplicatePreventionArtistTimeRange();
+
+        $playedTracks = $this->queueRepo->getRecentlyPlayedByTimeRange($station, $expectedPlayTime, $timeRange);
+
+        $artistPlayedTracks = ($artistTimeRange === $timeRange)
+            ? $playedTracks
+            : $this->queueRepo->getRecentlyPlayedByTimeRange($station, $expectedPlayTime, $artistTimeRange);
+
+        return new RecentSongHistory($playedTracks, $artistPlayedTracks);
     }
 
     /**
@@ -246,7 +260,6 @@ final class QueueBuilder implements EventSubscriberInterface
      * Given a specified playlist group, choose song(s) from the assigned playlists to play
      *
      * @param StationPlaylist $playlistGroup A playlist that is holding other playlists inside
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      * @param list<StationPlaylist> $playlistChain Group chain up to and including this group
@@ -256,15 +269,36 @@ final class QueueBuilder implements EventSubscriberInterface
     private function playSongFromPlaylistGroup(
         BuildQueue $event,
         StationPlaylist $playlistGroup,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates = false,
         bool $ancestorAvoidsDuplicates = false,
         array $playlistChain = []
     ): array {
         $memberAvoidsDuplicates = $ancestorAvoidsDuplicates || $playlistGroup->avoid_duplicates;
 
-        if ($playlistGroup->backendMerge()) {
-            $blockEntries = $this->playBlockFromPlaylistGroup(
+        $entries = $this->playQueueOfPlaylistGroup(
+            $event,
+            $playlistGroup,
+            $recentSongHistory,
+            $allowDuplicates,
+            $memberAvoidsDuplicates,
+            $playlistChain
+        );
+
+        if (!empty($entries)) {
+            return $entries;
+        }
+
+        $isScheduledToLoopOnce = $this->scheduler->isPlaylistScheduledToLoopOnceAt(
+            $playlistGroup,
+            $event->getExpectedPlayTime()
+        );
+
+        // Start a new cycle so a cycle ending in schedule skip does not hand this slot to general rotation
+        if ($entries === null && !$isScheduledToLoopOnce) {
+            $this->spRepo->resetPlaylistGroupQueue($playlistGroup);
+
+            $entries = $this->playQueueOfPlaylistGroup(
                 $event,
                 $playlistGroup,
                 $recentSongHistory,
@@ -273,24 +307,8 @@ final class QueueBuilder implements EventSubscriberInterface
                 $playlistChain
             );
 
-            if ($blockEntries !== []) {
-                return $blockEntries;
-            }
-        } else {
-            foreach ($this->getPlaylistGroupQueueForOrder($playlistGroup) as $selectedStationPlaylistGroup) {
-                $memberEntries = $this->playGroupMember(
-                    $event,
-                    $playlistGroup,
-                    $selectedStationPlaylistGroup,
-                    $recentSongHistory,
-                    $allowDuplicates,
-                    $memberAvoidsDuplicates,
-                    $playlistChain
-                );
-
-                if ($memberEntries !== []) {
-                    return $memberEntries;
-                }
+            if (!empty($entries)) {
+                return $entries;
             }
         }
 
@@ -307,22 +325,101 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
-     * Try to play the given group member and update its rotation state.
+     * Play from the group's remaining member queue.
      *
-     * @param mixed[] $recentSongHistory
+     * Merged groups play every remaining member as one block, other groups only the next member
+     * that returns a track.
+     *
      * @param list<StationPlaylist> $playlistChain Group chain up to and including this group
      *
-     * @return list<StationQueue> Empty if the member was skipped or did not return a track
+     * @return ?list<StationQueue> Null if skipped by its own schedule, empty if no track was found
+     */
+    private function playQueueOfPlaylistGroup(
+        BuildQueue $event,
+        StationPlaylist $playlistGroup,
+        RecentSongHistory $recentSongHistory,
+        bool $allowDuplicates,
+        bool $memberAvoidsDuplicates,
+        array $playlistChain
+    ): ?array {
+        return $playlistGroup->backendMerge()
+            ? $this->playBlockFromPlaylistGroup(
+                $event,
+                $playlistGroup,
+                $recentSongHistory,
+                $allowDuplicates,
+                $memberAvoidsDuplicates,
+                $playlistChain
+            )
+            : $this->playPassOfPlaylistGroup(
+                $event,
+                $playlistGroup,
+                $recentSongHistory,
+                $allowDuplicates,
+                $memberAvoidsDuplicates,
+                $playlistChain
+            );
+    }
+
+    /**
+     * Run one pass over the group's remaining member queue and return the first member's track(s)
+     *
+     * @param list<StationPlaylist> $playlistChain Group chain up to and including this group
+     *
+     * @return ?list<StationQueue> Null if skipped by its own schedule, empty if no track was found
+     */
+    private function playPassOfPlaylistGroup(
+        BuildQueue $event,
+        StationPlaylist $playlistGroup,
+        RecentSongHistory $recentSongHistory,
+        bool $allowDuplicates,
+        bool $memberAvoidsDuplicates,
+        array $playlistChain
+    ): ?array {
+        $groupQueue = $this->getPlaylistGroupQueueForOrder($playlistGroup);
+        $isNewCycle = $this->spRepo->isPlaylistGroupQueueCompletelyFilled($playlistGroup);
+        $wasMemberSkippedBySchedule = false;
+
+        foreach ($groupQueue as $selectedStationPlaylistGroup) {
+            $memberEntries = $this->playGroupMember(
+                $event,
+                $playlistGroup,
+                $selectedStationPlaylistGroup,
+                $recentSongHistory,
+                $allowDuplicates,
+                $memberAvoidsDuplicates,
+                $playlistChain
+            );
+
+            if (null === $memberEntries) {
+                $wasMemberSkippedBySchedule = true;
+                continue;
+            }
+
+            if ($memberEntries !== []) {
+                return $memberEntries;
+            }
+        }
+
+        return ($wasMemberSkippedBySchedule && !$isNewCycle) ? null : [];
+    }
+
+    /**
+     * Try to play the given group member and update its rotation state.
+     *
+     * @param list<StationPlaylist> $playlistChain Group chain up to and including this group
+     *
+     * @return ?list<StationQueue> Null if skipped by its own schedule, empty if no track was found
      */
     private function playGroupMember(
         BuildQueue $event,
         StationPlaylist $playlistGroup,
         StationPlaylistGroup $selectedStationPlaylistGroup,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates,
         bool $memberAvoidsDuplicates,
         array $playlistChain
-    ): array {
+    ): ?array {
         $expectedPlayTime = $event->getExpectedPlayTime();
         $selectedPlaylist = $selectedStationPlaylistGroup->playlist;
 
@@ -334,7 +431,7 @@ final class QueueBuilder implements EventSubscriberInterface
 
             $this->em->persist($selectedStationPlaylistGroup);
 
-            return [];
+            return null;
         }
 
         $isFullCycleMember = $selectedStationPlaylistGroup->play_full_cycle
@@ -417,19 +514,18 @@ final class QueueBuilder implements EventSubscriberInterface
      * Internal queue intentionally not refilled mid-block, since it would restart pass.
      * Random groups have no rotation state, single random pass with one pick per member used instead.
      *
-     * @param mixed[] $recentSongHistory
      * @param list<StationPlaylist> $playlistChain Group chain up to and including this group
      *
-     * @return list<StationQueue>
+     * @return ?list<StationQueue> Null if skipped by its own schedule, empty if no track was found
      */
     private function playBlockFromPlaylistGroup(
         BuildQueue $event,
         StationPlaylist $playlistGroup,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates,
         bool $memberAvoidsDuplicates,
         array $playlistChain
-    ): array {
+    ): ?array {
         $blockEntries = [];
         $blockHistory = $recentSongHistory;
 
@@ -439,6 +535,8 @@ final class QueueBuilder implements EventSubscriberInterface
         );
 
         $slotQueue = $this->getPlaylistGroupQueueForOrder($playlistGroup);
+        $isNewCycle = $this->spRepo->isPlaylistGroupQueueCompletelyFilled($playlistGroup);
+        $wasMemberSkippedBySchedule = false;
 
         while ($slotQueue !== []) {
             $selectedStationPlaylistGroup = $slotQueue[0];
@@ -453,20 +551,24 @@ final class QueueBuilder implements EventSubscriberInterface
                 $playlistChain
             );
 
-            if ($memberEntries !== []) {
+            if ($memberEntries === null) {
+                $wasMemberSkippedBySchedule = true;
+            }
+
+            if (!empty($memberEntries)) {
                 $blockEntries = [
                     ...$blockEntries,
                     ...$memberEntries,
                 ];
 
                 foreach ($memberEntries as $memberEntry) {
-                    $blockHistory[] = [
+                    $blockHistory = $blockHistory->withPlayedTrack([
                         'song_id' => $memberEntry->song_id,
                         'text' => $memberEntry->text,
                         'artist' => $memberEntry->artist,
                         'title' => $memberEntry->title,
                         'timestamp_played' => $event->getExpectedPlayTime()->getTimestamp(),
-                    ];
+                    ]);
                 }
             }
 
@@ -492,7 +594,9 @@ final class QueueBuilder implements EventSubscriberInterface
                 : $slotQueue = $this->spRepo->getPlaylistGroupQueue($playlistGroup);
         }
 
-        return $blockEntries;
+        return ($blockEntries === [] && $wasMemberSkippedBySchedule && !$isNewCycle)
+            ? null
+            : $blockEntries;
     }
 
     /**
@@ -536,14 +640,13 @@ final class QueueBuilder implements EventSubscriberInterface
 
     /**
      * @param PlaylistsBySchedulingType $activePlaylistsByType
-     * @param mixed[] $recentSongHistoryForDuplicatePrevention
      *
      * @return bool Returns true if playable track(s) found and registered
      */
     private function iteratePlaylistTypesToPlayByPriority(
         BuildQueue $event,
         array $activePlaylistsByType,
-        array $recentSongHistoryForDuplicatePrevention
+        RecentSongHistory $recentSongHistoryForDuplicatePrevention
     ): bool {
         $playlistTypesToPlayByPriority = $this->assemblePlaylistTypesToPlayByPriority();
 
@@ -628,7 +731,6 @@ final class QueueBuilder implements EventSubscriberInterface
     /**
      * Given a specified playlist, choose a song from the playlist to play and register it
      *
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      * @param list<StationPlaylist> $ancestorChain Group chain this playlist was reached through
@@ -638,7 +740,7 @@ final class QueueBuilder implements EventSubscriberInterface
     private function playSongFromPlaylist(
         BuildQueue $event,
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates = false,
         bool $ancestorAvoidsDuplicates = false,
         array $ancestorChain = []
@@ -676,7 +778,6 @@ final class QueueBuilder implements EventSubscriberInterface
     /**
      * Determine the track(s) the given playlist wants to register
      *
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      * @param list<StationPlaylist> $ancestorChain Group chain this playlist was reached through
@@ -686,7 +787,7 @@ final class QueueBuilder implements EventSubscriberInterface
     private function selectTracksFromPlaylist(
         BuildQueue $event,
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates = false,
         bool $ancestorAvoidsDuplicates = false,
         array $ancestorChain = []
@@ -750,7 +851,6 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      * @param ?list<string> $playlistChainSnapshot Name snapshot of the group chain this playlist was reached through
@@ -760,7 +860,7 @@ final class QueueBuilder implements EventSubscriberInterface
     private function playSongFromSongsPlaylist(
         BuildQueue $event,
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates = false,
         bool $ancestorAvoidsDuplicates = false,
         ?array $playlistChainSnapshot = null
@@ -831,13 +931,12 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
-     * @param mixed[] $recentSongHistory
      * @param ?list<string> $playlistChainSnapshot Name snapshot of the group chain this playlist was reached through
      */
     private function playSongFromRequestsPlaylist(
         BuildQueue $event,
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         ?array $playlistChainSnapshot = null
     ): ?StationQueue {
         if ($this->areRequestsBlockedByAncestors($playlist, $event->getExpectedPlayTime())) {
@@ -988,13 +1087,12 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      */
     private function getRandomMediaIdFromPlaylist(
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates,
         bool $ancestorAvoidsDuplicates = false
     ): ?StationPlaylistQueue {
@@ -1008,13 +1106,12 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      */
     private function getSequentialMediaIdFromPlaylist(
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates = false,
         bool $ancestorAvoidsDuplicates = false
     ): ?StationPlaylistQueue {
@@ -1041,13 +1138,12 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
-     * @param mixed[] $recentSongHistory
      * @param bool $allowDuplicates Whether to return a media ID even if duplicates can't be prevented.
      * @param bool $ancestorAvoidsDuplicates Indicates if an ancestor group dictates its members to avoid duplicates
      */
     private function getShuffledMediaIdFromPlaylist(
         StationPlaylist $playlist,
-        array $recentSongHistory,
+        RecentSongHistory $recentSongHistory,
         bool $allowDuplicates,
         bool $ancestorAvoidsDuplicates = false
     ): ?StationPlaylistQueue {
@@ -1088,13 +1184,10 @@ final class QueueBuilder implements EventSubscriberInterface
      */
     private function isRequestBlockedInHierarchy(
         StationPlaylist $group,
-        ?StationMedia $requestedMedia
+        ?StationMedia $requestedMedia,
+        DateTimeImmutable $expectedPlayTime
     ): bool {
-        $members = ($group->order === PlaylistOrders::Random)
-            ? $group->playlists->toArray()
-            : array_slice($this->spRepo->getPlaylistGroupQueue($group), 0, 1);
-
-        foreach ($members as $member) {
+        foreach ($this->getPossibleNextGroupMembers($group, $expectedPlayTime) as $member) {
             if ($member->allowed_requests === PlaylistGroupAllowedRequests::None) {
                 $this->logger->debug(sprintf(
                     'Playlist group member "%s" blocks requests (allowed_requests=none).',
@@ -1116,7 +1209,7 @@ final class QueueBuilder implements EventSubscriberInterface
             }
 
             if ($member->playlist->source === PlaylistSources::Playlists) {
-                if ($this->isRequestBlockedInHierarchy($member->playlist, $requestedMedia)) {
+                if ($this->isRequestBlockedInHierarchy($member->playlist, $requestedMedia, $expectedPlayTime)) {
                     return true;
                 }
             }
@@ -1126,36 +1219,265 @@ final class QueueBuilder implements EventSubscriberInterface
     }
 
     /**
+     * Advance the slots that permitted a global request.
+     *
+     * Random groups have no rotation state and play full cycle slots last until their cycle completes.
+     */
+    private function consumeRequestSlotInHierarchy(
+        StationPlaylist $group,
+        DateTimeImmutable $expectedPlayTime
+    ): void {
+        if ($group->order === PlaylistOrders::Random) {
+            return;
+        }
+
+        $slot = $this->getNextPlayableGroupMember($group, $expectedPlayTime)
+            ?? $this->getNextPlayableGroupMemberOfNewCycle($group, $expectedPlayTime);
+
+        if ($slot === null) {
+            return;
+        }
+
+        $this->skipGroupMembersBefore($group, $slot, $expectedPlayTime);
+
+        if ($slot->playlist->source === PlaylistSources::Playlists) {
+            $this->consumeRequestSlotInHierarchy($slot->playlist, $expectedPlayTime);
+        }
+
+        $slot->played(
+            $expectedPlayTime->getTimestamp(),
+            keepQueued: $slot->play_full_cycle && $slot->supportsPlayFullCycle()
+        );
+        $this->em->persist($slot);
+
+        $group->played_at = $expectedPlayTime;
+        $this->em->persist($group);
+    }
+
+    /**
+     * Mark the members queued before a slot as played, the way a group pass skips members that can't play now.
+     *
+     * Otherwise they stay queued and can still play later in the same cycle.
+     */
+    private function skipGroupMembersBefore(
+        StationPlaylist $group,
+        StationPlaylistGroup $slot,
+        DateTimeImmutable $expectedPlayTime
+    ): void {
+        foreach ($this->spRepo->getPlaylistGroupQueue($group) as $member) {
+            if ($member === $slot) {
+                return;
+            }
+
+            $member->played($expectedPlayTime->getTimestamp(), forceAdvance: true);
+            $this->em->persist($member);
+        }
+    }
+
+    /**
+     * Get the queued member a group pass plays next, skipping members that can't play now.
+     *
+     * Resets a fully played queue first so the next cycle's first member is returned.
+     */
+    private function getNextPlayableGroupMember(
+        StationPlaylist $group,
+        DateTimeImmutable $expectedPlayTime
+    ): ?StationPlaylistGroup {
+        return array_find(
+            $this->getPlaylistGroupQueueForOrder($group),
+            fn(StationPlaylistGroup $member): bool => $this->scheduler->shouldPlaylistPlayNow(
+                $member->playlist,
+                $expectedPlayTime
+            )
+        );
+    }
+
+    /**
+     * Start a new cycle once every queued member is skipped and get its first member that can play now.
+     *
+     * Groups that loop once or are already on a new cycle don't start another one.
+     */
+    private function getNextPlayableGroupMemberOfNewCycle(
+        StationPlaylist $group,
+        DateTimeImmutable $expectedPlayTime
+    ): ?StationPlaylistGroup {
+        if (
+            $this->scheduler->isPlaylistScheduledToLoopOnceAt($group, $expectedPlayTime)
+            || $this->spRepo->isPlaylistGroupQueueCompletelyFilled($group)
+        ) {
+            return null;
+        }
+
+        $this->spRepo->resetPlaylistGroupQueue($group);
+
+        return $this->getNextPlayableGroupMember($group, $expectedPlayTime);
+    }
+
+    /**
+     * Get the members a group could play next.
+     *
+     * Members that can't play now are skipped. Once every queued member is skipped, the next one
+     * comes from a new cycle, unless the group loops once. That cycle isn't started here, so the
+     * queue is only reset when it's already empty. Random groups and new shuffled cycles may
+     * start with any member, so all of them are returned.
+     *
+     * @return StationPlaylistGroup[]
+     */
+    private function getPossibleNextGroupMembers(
+        StationPlaylist $group,
+        DateTimeImmutable $expectedPlayTime
+    ): array {
+        if ($group->order === PlaylistOrders::Random) {
+            return $this->getPlayableGroupMembers($group, $expectedPlayTime);
+        }
+
+        $nextMember = $this->getNextPlayableGroupMember($group, $expectedPlayTime);
+        if ($nextMember !== null) {
+            return [$nextMember];
+        }
+
+        if ($this->scheduler->isPlaylistScheduledToLoopOnceAt($group, $expectedPlayTime)) {
+            return [];
+        }
+
+        $playableMembers = $this->getPlayableGroupMembers($group, $expectedPlayTime);
+
+        return ($group->order === PlaylistOrders::Sequential)
+            ? array_slice($playableMembers, 0, 1)
+            : $playableMembers;
+    }
+
+    /**
+     * Get the enabled members of a group that can play now.
+     *
+     * @return StationPlaylistGroup[]
+     */
+    private function getPlayableGroupMembers(
+        StationPlaylist $group,
+        DateTimeImmutable $expectedPlayTime
+    ): array {
+        return $group->playlists->filter(
+            fn(StationPlaylistGroup $member): bool => $member->playlist->is_enabled
+                && $this->scheduler->shouldPlaylistPlayNow($member->playlist, $expectedPlayTime)
+        )->getValues();
+    }
+
+    /**
      * Walk up from a playlist through its group memberships, to check allowed_requests.
      *
-     * Only blocks when the root ancestor is scheduled and active to prevent an unscheduled
-     * playlist from always blocking requests on the whole station.
+     * A none slot only blocks while its group is enabled and can play now:
+     * - on its own, with a schedule that no parent covers
+     * - through enabled groups up to a scheduled root that is active
+     *
+     * Unscheduled roots don't count, so an unscheduled playlist can't block the whole station.
      */
     private function areRequestsBlockedByAncestors(
         StationPlaylist $playlist,
         DateTimeImmutable $expectedPlayTime
     ): bool {
         foreach ($playlist->playlist_groups as $membership) {
-            if ($membership->allowed_requests === PlaylistGroupAllowedRequests::None) {
-                $root = $membership->playlist_group;
-                while (($parentMembership = $root->playlist_groups->first()) !== false) {
-                    /** @var StationPlaylistGroup $parentMembership */
-                    $root = $parentMembership->playlist_group;
-                }
-
-                if (
-                    $root->schedule_items->count() > 0
-                    && $this->scheduler->shouldPlaylistPlayNow($root, $expectedPlayTime)
-                ) {
-                    $this->logger->debug(sprintf(
-                        'Requests blocked for "%s", ancestor group membership has allowed_requests=none.',
-                        $playlist->name
-                    ));
-                    return true;
-                }
+            if (
+                $membership->allowed_requests === PlaylistGroupAllowedRequests::None
+                && $this->canGroupPlayNow($membership->playlist_group, $expectedPlayTime)
+            ) {
+                $this->logger->debug(sprintf(
+                    'Requests blocked for "%s", ancestor group membership has allowed_requests=none.',
+                    $playlist->name
+                ));
+                return true;
             }
 
             if ($this->areRequestsBlockedByAncestors($membership->playlist_group, $expectedPlayTime)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Walk up from a group and return whether it can play now, on its own or through a chain of
+     * enabled parents up to a scheduled root.
+     *
+     * @param int[] $visitedIds
+     */
+    private function canGroupPlayNow(
+        StationPlaylist $group,
+        DateTimeImmutable $expectedPlayTime,
+        array $visitedIds = []
+    ): bool {
+        if (!$group->is_enabled || in_array($group->id, $visitedIds, true)) {
+            return false;
+        }
+
+        // Parents skip a group that can't play now, so it doesn't play through them either
+        if (!$this->scheduler->shouldPlaylistPlayNow($group, $expectedPlayTime)) {
+            return false;
+        }
+
+        // Scheduled groups play on their own while no parent's schedule covers them, same as roots
+        if (
+            $group->schedule_items->count() > 0
+            && !$this->scheduler->isPlaylistCoveredByGroupScheduleAt($group, $expectedPlayTime)
+        ) {
+            return true;
+        }
+
+        $visitedIds[] = $group->id;
+
+        foreach ($group->playlist_groups as $parentMembership) {
+            if ($this->canGroupPlayNow($parentMembership->playlist_group, $expectedPlayTime, $visitedIds)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Walk up from a playlist through its group memberships to check it can actually play now.
+     *
+     * It's reachable if one of these is true:
+     * - is a top-level playlist
+     * - is scheduled on its own
+     * - is a member of a playable group inside its schedule window that is reachable itself
+     *
+     * A group between its interval plays (once per X songs / minutes / hour) still counts,
+     * so requests wait for the group's next play instead of going through the global queue.
+     *
+     * @param int[] $visitedIds
+     */
+    private function isPlaylistReachableInHierarchy(
+        StationPlaylist $playlist,
+        DateTimeImmutable $expectedPlayTime,
+        array $visitedIds = []
+    ): bool {
+        if ($playlist->playlist_groups->count() === 0) {
+            return true;
+        }
+
+        // Scheduled members play on their own while no ancestor group's schedule covers them
+        if (
+            $playlist->schedule_items->count() > 0
+            && !$this->scheduler->isPlaylistCoveredByGroupScheduleAt($playlist, $expectedPlayTime)
+        ) {
+            return true;
+        }
+
+        $visitedIds[] = $playlist->id;
+
+        foreach ($playlist->playlist_groups as $membership) {
+            $group = $membership->playlist_group;
+
+            if (
+                in_array($group->id, $visitedIds, true)
+                || !$group->isPlayable()
+                || !$this->scheduler->isPlaylistScheduledToPlayNow($group, $expectedPlayTime)
+            ) {
+                continue;
+            }
+
+            if ($this->isPlaylistReachableInHierarchy($group, $expectedPlayTime, $visitedIds)) {
                 return true;
             }
         }
@@ -1212,6 +1534,14 @@ final class QueueBuilder implements EventSubscriberInterface
             }
 
             if (PlaylistSources::Requests === $playlist->source) {
+                if (!$this->isPlaylistReachableInHierarchy($playlist, $expectedPlayTime)) {
+                    $this->logger->debug(sprintf(
+                        'Playlist "%s" cannot play through its playlist groups now; not controlling request queue.',
+                        $playlist->name
+                    ));
+                    continue;
+                }
+
                 $this->logger->debug(sprintf(
                     'Playlist "%s" is controlling request queue and due now; skipping regular request queue.',
                     $playlist->name
@@ -1225,6 +1555,7 @@ final class QueueBuilder implements EventSubscriberInterface
             return;
         }
 
+        $requestPermittingGroups = [];
         foreach ($station->playlists as $playlist) {
             if (
                 !$playlist->is_enabled
@@ -1248,8 +1579,18 @@ final class QueueBuilder implements EventSubscriberInterface
                 continue;
             }
 
-            if ($this->isRequestBlockedInHierarchy($playlist, $request->track)) {
+            if ($this->isRequestBlockedInHierarchy($playlist, $request->track, $expectedPlayTime)) {
                 return;
+            }
+
+            $requestPermittingGroups[] = $playlist;
+        }
+
+        // Consume only after every group permitted the request
+        foreach ($requestPermittingGroups as $playlistGroup) {
+            // Interval types stay due, so their slot plays right after the request
+            if (PlaylistTypes::Standard === $playlistGroup->type) {
+                $this->consumeRequestSlotInHierarchy($playlistGroup, $expectedPlayTime);
             }
         }
 
