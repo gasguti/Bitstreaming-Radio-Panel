@@ -14,6 +14,7 @@ use App\Radio\Enums\StreamFormats;
 use App\Radio\Enums\StreamProtocols;
 use App\Radio\Remote\AbstractRemote;
 use App\Utilities;
+use App\Validator\Constraints\RemoteStreamUrl;
 use Doctrine\ORM\Mapping as ORM;
 use OpenApi\Attributes as OA;
 use Psr\Http\Message\UriInterface;
@@ -25,7 +26,8 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
     ORM\Entity,
     ORM\Table(name: 'station_remotes'),
     Attributes\Auditable,
-    OA\Schema(type: 'object')
+    OA\Schema(type: 'object'),
+    RemoteStreamUrl
 ]
 final class StationRemote implements
     Stringable,

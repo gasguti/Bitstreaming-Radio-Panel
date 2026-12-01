@@ -10,6 +10,7 @@ use App\Entity\Enums\PlaylistSources;
 use App\Entity\Enums\PlaylistTypes;
 use App\Utilities\File;
 use App\Utilities\Time;
+use App\Validator\Constraints\RemoteStreamUrl;
 use Azura\Normalizer\Attributes\DeepNormalize;
 use DateTimeImmutable;
 use Doctrine\Common\Collections\ArrayCollection;
@@ -25,7 +26,8 @@ use Symfony\Component\Validator\Constraints as Assert;
     ORM\Entity,
     ORM\Table(name: 'station_playlists'),
     ORM\HasLifecycleCallbacks,
-    Attributes\Auditable
+    Attributes\Auditable,
+    RemoteStreamUrl
 ]
 final class StationPlaylist implements
     Stringable,

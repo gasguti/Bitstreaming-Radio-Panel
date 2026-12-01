@@ -39,8 +39,15 @@ body.page-minimal {
       .login-logo {
         display: block;
         margin: 0 auto 1rem;
-        max-width: 420px;
+        max-width: 200px;
+        width: 100%;
         height: auto;
+      }
+
+      @include media-breakpoint-only('xs') {
+        .login-logo {
+          max-width: 140px;
+        }
       }
 
       @include media-breakpoint-only('xs') {
