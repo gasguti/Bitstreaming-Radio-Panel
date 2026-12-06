@@ -8,7 +8,7 @@ import {
     StationPlaylist,
 } from "~/entities/ApiInterfaces.ts";
 import { useResettableRef } from "~/functions/useResettableRef.ts";
-import { useAppScopedRegle } from "~/vendor/regle.ts";
+import { isAudioRemoteUrl, useAppScopedRegle } from "~/vendor/regle.ts";
 
 export type StationPlaylistsRecord = Required<
     Omit<StationPlaylist, "id" | "podcasts" | "playlists">
