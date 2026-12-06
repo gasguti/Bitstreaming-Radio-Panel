@@ -46,12 +46,9 @@ export const useStationsPlaylistsForm = defineStore(
             {
                 name: { required },
                 remote_url: {
-                    required: {
-                        $autoDirty: true,
-                    },
-                    isAudioRemoteUrl: {
-                        $autoDirty: true,
-                    },
+                    $autoDirty: true,
+                    required,
+                    isAudioRemoteUrl,
                 },
             },
             {

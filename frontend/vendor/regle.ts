@@ -21,9 +21,7 @@ import {
     withMessage,
 } from "@regle/rules";
 import zxcvbn from "zxcvbn";
-import { useAxios } from "~/vendor/axios.ts";
 import { useTranslate } from "~/vendor/gettext.ts";
-import { useApiRouter } from "~/functions/useApiRouter.ts";
 
 export const isValidPassword = createRule({
     validator: (value: Maybe<string>) => {
@@ -56,11 +54,24 @@ export const isAudioRemoteUrl = createRule({
             return true;
         }
         try {
-            const { axios } = useAxios();
-            const { getStationApiUrl } = useApiRouter();
-            const url = getStationApiUrl("/playlists/validate-remote-url").value;
-            const res = await axios.post(url, { url: value });
-            return res.data.valid === true;
+            const match = window.location.pathname.match(/\/station\/(\d+)/);
+            const stationId = match?.[1];
+            if (!stationId) {
+                return true;
+            }
+            const res = await fetch(
+                `/api/station/${stationId}/playlists/validate-remote-url`,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url: value }),
+                },
+            );
+            if (!res.ok) {
+                return false;
+            }
+            const data = await res.json();
+            return data.valid === true;
         } catch {
             return false;
         }
