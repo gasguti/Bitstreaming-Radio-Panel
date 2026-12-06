@@ -621,6 +621,11 @@ return static function (RouteCollectorProxy $group) {
                                 Controller\Api\Stations\Playlists\ImportConfigAction::class
                             )->setName('api:stations:playlists:import_config');
 
+                            $group->post(
+                                '/playlists/validate-remote-url',
+                                Controller\Api\Stations\Playlists\ValidateRemoteUrlAction::class
+                            )->setName('api:stations:playlists:validate_remote_url');
+
                             $group->group(
                                 '/playlist/{id}',
                                 function (RouteCollectorProxy $group) {

@@ -337,19 +337,9 @@
                 <div class="row g-3">
                     <form-group-field
                         id="form_edit_remote_url"
-                        class="col-md-6"
+                        class="col-md-12"
                         :field="r$.remote_url"
                         :label="$gettext('Remote URL')"
-                    />
-
-                    <form-group-multi-check
-                        id="edit_form_remote_type"
-                        class="col-md-6"
-                        :field="r$.remote_type"
-                        :options="remoteTypeOptions"
-                        stacked
-                        radio
-                        :label="$gettext('Remote URL Type')"
                     />
 
                     <form-group-field
@@ -407,21 +397,6 @@ const tabClass = useFormTabClass(computed(() => r$.value.$groups.basicInfoTab));
 const { $gettext } = useTranslate();
 
 const { sourceOptions, typeOptions, orderOptions } = usePlaylistOptions();
-
-const remoteTypeOptions = [
-    {
-        value: "stream",
-        text: $gettext("Icecast/Shoutcast Stream URL"),
-    },
-    {
-        value: "playlist",
-        text: $gettext("Playlist (M3U/PLS) URL"),
-    },
-    {
-        value: "other",
-        text: $gettext("Other Remote URL (File, HLS, etc.)"),
-    },
-];
 
 const weightOptions = map(range(1, 26), (val) => {
     return {

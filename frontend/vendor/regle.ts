@@ -21,7 +21,9 @@ import {
     withMessage,
 } from "@regle/rules";
 import zxcvbn from "zxcvbn";
+import { useAxios } from "~/vendor/axios.ts";
 import { useTranslate } from "~/vendor/gettext.ts";
+import { useApiRouter } from "~/functions/useApiRouter.ts";
 
 export const isValidPassword = createRule({
     validator: (value: Maybe<string>) => {
@@ -45,6 +47,27 @@ export const isValidHexColor = createRule({
         return $gettext(
             "This field must be a valid, non-transparent 6-character hex color.",
         );
+    },
+});
+
+export const isAudioRemoteUrl = createRule({
+    validator: async (value: Maybe<string>) => {
+        if (!isFilled(value)) {
+            return true;
+        }
+        try {
+            const { axios } = useAxios();
+            const { getStationApiUrl } = useApiRouter();
+            const url = getStationApiUrl("/playlists/validate-remote-url").value;
+            const res = await axios.post(url, { url: value });
+            return res.data.valid === true;
+        } catch {
+            return false;
+        }
+    },
+    message: () => {
+        const { $gettext } = useTranslate();
+        return $gettext("The URL does not return audio content.");
     },
 });
 
@@ -119,6 +142,7 @@ export const { useRegle: useAppRegle } = defineRegleConfig({
             url: withMessage(url, $gettext("This field must be a valid URL.")),
             isValidPassword,
             isValidHexColor,
+            isAudioRemoteUrl,
         };
     },
     modifiers: {
