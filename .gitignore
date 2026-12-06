@@ -67,6 +67,7 @@ tmp/cache/*---*
 
 # Deploy interno (topología, hosts, estrategia)
 /deploy/deploy.yml
+/deploy/deploy_testing.yml
 /deploy/inventory.example.yml
 
 # Artefactos temporales de audio
