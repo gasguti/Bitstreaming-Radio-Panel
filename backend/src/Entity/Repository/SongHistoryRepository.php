@@ -75,10 +75,12 @@ final class SongHistoryRepository extends AbstractStationBasedRepository
     public function updateListenersFromNowPlaying(
         Station $station,
         int $listeners
-    ): SongHistory {
+    ): ?SongHistory {
+        // BRP-FORK: return null en vez de throw 'No track to update.' (spam 21k/dia en estaciones sin current_song).
+        // No eliminar en merge upstream.
         $currentSong = $station->current_song;
         if (null === $currentSong) {
-            throw new RuntimeException('No track to update.');
+            return null;
         }
 
         $currentSong->addDeltaPoint($listeners);

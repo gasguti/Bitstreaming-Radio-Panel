@@ -20,9 +20,10 @@ abstract class AbstractAlbumArtHandler
         $serviceName = $this->getServiceName();
 
         if (!$this->isSupported()) {
+            // BRP-FORK: %f -> %s (typo upstream, $serviceName es string). No eliminar en merge upstream.
             $this->logger->info(
                 sprintf(
-                    'Service %f is not currently supported; skipping album art check.',
+                    'Service %s is not currently supported; skipping album art check.',
                     $serviceName
                 )
             );

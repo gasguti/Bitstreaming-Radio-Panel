@@ -9,6 +9,13 @@ use Doctrine\ORM\EntityManagerInterface;
 interface ReloadableEntityManagerInterface extends EntityManagerInterface
 {
     /**
+     * Recreate the underlying EntityManager if it was closed due to a previous exception.
+     * BRP-FORK: declarado en interfaz (antes solo en DecoratedEntityManager, inalcanzable).
+     * No eliminar en merge upstream.
+     */
+    public function open(): void;
+
+    /**
      * Fetch a fresh instance of an entity object, even if the EntityManager has been cleared.
      *
      * phpcs:disable SlevomatCodingStandard.TypeHints.ReturnTypeHint

@@ -62,7 +62,12 @@ final class NowPlayingApiGenerator
         if ($updateSongFromNowPlaying) {
             $np->is_online = $npResult->meta->online;
         } else {
-            $np->is_online = $this->adapters->getBackendAdapter($station)?->isRunning($station) ?? false;
+            // BRP-FORK: is_online = backendRunning || streamerLive || hasListeners (antes solo isRunning,
+            // marcaba offline estaciones jingle-only con Liquidsoap vivo). No eliminar en merge upstream.
+            $backendRunning = $this->adapters->getBackendAdapter($station)?->isRunning($station) ?? false;
+            $streamerLive = null !== $station->current_streamer;
+            $hasListeners = ($npResult->listeners->total ?? 0) > 0;
+            $np->is_online = $backendRunning || $streamerLive || $hasListeners;
         }
 
         $np->station = $this->stationApiGenerator->__invoke($station, $baseUri);
@@ -92,7 +97,11 @@ final class NowPlayingApiGenerator
             $currentSong = array_shift($history);
 
             if (null === $currentSong) {
-                throw new RuntimeException('No current song.');
+                // BRP-FORK: debug + offlineApi en vez de throw 'No current song.' (spam 2.4k/dia).
+                // No eliminar en merge upstream.
+                $this->logger->debug('No current song for station.', ['station_id' => $station->id]);
+
+                return $this->offlineApi($station, $baseUri);
             }
         } catch (Exception $e) {
             $this->logger->error($e->getMessage(), ['exception' => $e]);

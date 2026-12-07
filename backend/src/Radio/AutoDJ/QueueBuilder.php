@@ -27,9 +27,12 @@ use App\Radio\PlaylistParser;
 use App\Utilities\UserUrlFilter;
 use DateTimeImmutable;
 use Doctrine\Common\Collections\Collection;
+use Doctrine\DBAL\Exception\DeadlockDetectedException;
+use Doctrine\DBAL\Exception\DriverException;
 use GuzzleHttp\Client;
 use Psr\SimpleCache\CacheInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Throwable;
 
 /**
  * The internal steps of the AutoDJ Queue building process.
@@ -73,6 +76,47 @@ final class QueueBuilder implements EventSubscriberInterface
      * @param BuildQueue $event
      */
     public function calculateNextSong(BuildQueue $event): void
+    {
+        // BRP-FORK: retry(3) con backoff+jitter ante Deadlock 1213 (antes cascada EM closed + SAVEPOINT).
+        // No eliminar en merge upstream.
+        $attempt = 0;
+        $maxAttempts = 3;
+        while (true) {
+            try {
+                $this->doCalculateNextSong($event);
+                return;
+            } catch (DeadlockDetectedException | DriverException $e) {
+                if ($e instanceof DriverException && !$e instanceof DeadlockDetectedException && 1213 !== $e->getCode()) {
+                    throw $e;
+                }
+
+                $attempt++;
+                if ($attempt >= $maxAttempts) {
+                    throw $e;
+                }
+
+                $this->logger->warning(
+                    sprintf('Deadlock detected in QueueBuilder, retrying (%d/%d)', $attempt, $maxAttempts),
+                    ['exception' => $e, 'station_id' => $event->getStation()->id]
+                );
+
+                try {
+                    $conn = $this->em->getConnection();
+                    if ($conn->isTransactionActive()) {
+                        $conn->rollBack();
+                    }
+                } catch (Throwable) {
+                }
+
+                $this->em->clear();
+                $this->em->open();
+
+                usleep(100000 * $attempt + random_int(0, 50000));
+            }
+        }
+    }
+
+    private function doCalculateNextSong(BuildQueue $event): void
     {
         $this->logger->info('AzuraCast AutoDJ is calculating the next song to play...');
 
