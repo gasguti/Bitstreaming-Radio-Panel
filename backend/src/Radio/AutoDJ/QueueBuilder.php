@@ -27,7 +27,7 @@ use App\Radio\PlaylistParser;
 use App\Utilities\UserUrlFilter;
 use DateTimeImmutable;
 use Doctrine\Common\Collections\Collection;
-use Doctrine\DBAL\Exception\DeadlockDetectedException;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Exception\DriverException;
 use GuzzleHttp\Client;
 use Psr\SimpleCache\CacheInterface;
@@ -85,8 +85,8 @@ final class QueueBuilder implements EventSubscriberInterface
             try {
                 $this->doCalculateNextSong($event);
                 return;
-            } catch (DeadlockDetectedException | DriverException $e) {
-                if ($e instanceof DriverException && !$e instanceof DeadlockDetectedException && 1213 !== $e->getCode()) {
+            } catch (DeadlockException | DriverException $e) {
+                if ($e instanceof DriverException && !$e instanceof DeadlockException && 1213 !== $e->getCode()) {
                     throw $e;
                 }
 

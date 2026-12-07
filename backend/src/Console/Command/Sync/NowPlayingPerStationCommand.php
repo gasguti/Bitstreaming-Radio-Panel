@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Command\Sync;
 
+use App\Container\EntityManagerAwareTrait;
 use App\Container\LoggerAwareTrait;
 use App\Entity\Repository\StationRepository;
 use App\Entity\Station;
@@ -25,6 +26,7 @@ use Throwable;
 final class NowPlayingPerStationCommand extends AbstractSyncCommand
 {
     use LoggerAwareTrait;
+    use EntityManagerAwareTrait;
 
     public function __construct(
         private readonly StationRepository $stationRepo,
@@ -72,6 +74,22 @@ final class NowPlayingPerStationCommand extends AbstractSyncCommand
                 ['exception' => $e]
             );
         }
+
+        // BRP-FORK: reset del EM entre buildQueue y nowPlaying para que un deadlock
+        // en la primera fase no contamine la segunda con "EM closed".
+        // No eliminar en merge upstream.
+        try {
+            $conn = $this->em->getConnection();
+            if ($conn->isTransactionActive()) {
+                $conn->rollBack();
+            }
+        } catch (Throwable) {
+        }
+
+        $this->em->clear();
+        $this->em->open();
+
+        $station = $this->em->find(Station::class, $station->id) ?? $station;
 
         try {
             $this->nowPlayingTask->run($station);

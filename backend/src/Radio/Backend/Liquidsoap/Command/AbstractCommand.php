@@ -8,7 +8,7 @@ use App\Container\EntityManagerAwareTrait;
 use App\Container\LoggerAwareTrait;
 use App\Entity\Station;
 use App\Radio\Enums\BackendAdapters;
-use Doctrine\DBAL\Exception\DeadlockDetectedException;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Exception\DriverException;
 use LogicException;
 use Monolog\LogRecord;
@@ -56,8 +56,8 @@ abstract class AbstractCommand
             while (true) {
                 try {
                     return $this->doRun($station, $asAutoDj, $payload ?? []);
-                } catch (DeadlockDetectedException | DriverException $e) {
-                    if ($e instanceof DriverException && !$e instanceof DeadlockDetectedException && 1213 !== $e->getCode()) {
+                } catch (DeadlockException | DriverException $e) {
+                    if ($e instanceof DriverException && !$e instanceof DeadlockException && 1213 !== $e->getCode()) {
                         throw $e;
                     }
 

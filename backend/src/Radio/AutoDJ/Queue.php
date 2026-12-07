@@ -15,9 +15,12 @@ use App\Event\Radio\BuildQueue;
 use App\Utilities\Time;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Doctrine\DBAL\Exception\DeadlockException;
+use Doctrine\DBAL\Exception\DriverException;
 use Monolog\Handler\TestHandler;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LogLevel;
+use Throwable;
 
 /**
  * Public methods related to the AutoDJ Queue process.
@@ -37,6 +40,49 @@ final class Queue
     }
 
     public function buildQueue(Station $station): void
+    {
+        // BRP-FORK: retry(3) con backoff+jitter ante Deadlock 1213 (antes cascada EM closed + SAVEPOINT).
+        // No eliminar en merge upstream.
+        $attempt = 0;
+        $maxAttempts = 3;
+        while (true) {
+            try {
+                $this->doBuildQueue($station);
+                return;
+            } catch (DeadlockException | DriverException $e) {
+                if ($e instanceof DriverException && !$e instanceof DeadlockException && 1213 !== $e->getCode()) {
+                    throw $e;
+                }
+
+                $attempt++;
+                if ($attempt >= $maxAttempts) {
+                    throw $e;
+                }
+
+                $this->logger->warning(
+                    sprintf('Deadlock detected in Queue::buildQueue, retrying (%d/%d)', $attempt, $maxAttempts),
+                    ['exception' => $e, 'station_id' => $station->id]
+                );
+
+                try {
+                    $conn = $this->em->getConnection();
+                    if ($conn->isTransactionActive()) {
+                        $conn->rollBack();
+                    }
+                } catch (Throwable) {
+                }
+
+                $this->em->clear();
+                $this->em->open();
+
+                $station = $this->em->find(Station::class, $station->id) ?? $station;
+
+                usleep(100000 * $attempt + random_int(0, 50000));
+            }
+        }
+    }
+
+    private function doBuildQueue(Station $station): void
     {
         // Early-fail if the station is disabled.
         if (!$station->supportsAutoDjQueue()) {
