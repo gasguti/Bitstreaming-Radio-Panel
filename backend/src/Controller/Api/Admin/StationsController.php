@@ -344,6 +344,15 @@ class StationsController extends AbstractApiCrudController
 
         if ((bool)$originalRecord['is_enabled'] !== $station->is_enabled) {
             $rewriteConfiguration = true;
+
+            // BRP-FORK: al deshabilitar desde el panel hay que cerrar también
+            // los proxy de escucha en nginx; si no, siguen apuntando a un
+            // frontend ya muerto y devuelven 502 en vez de 410.
+            // No eliminar en merge upstream.
+            try {
+                $this->nginx->writeConfiguration($station);
+            } catch (Throwable) {
+            }
         }
 
         // Apply "Max Bitrate"

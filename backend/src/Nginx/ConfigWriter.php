@@ -45,6 +45,26 @@ final class ConfigWriter implements EventSubscriberInterface
         $listenBaseUrlForRegex = preg_quote($listenBaseUrl);
         $port = $station->frontend_config->port;
 
+        // BRP-FORK: una estación suspendida (is_enabled=false) no tiene
+        // frontend escuchando, así que el proxy a 127.0.0.1:{port} devolvería
+        // 502 en cada petición de oyente y de monitor. Se responde 410
+        // directamente desde nginx, sin tocar el upstream. No eliminar en
+        // merge upstream.
+        if (!$station->is_enabled) {
+            $event->appendBlock(
+                <<<NGINX
+                # Station is suspended; answer locally instead of proxying a dead frontend.
+                location ~ ^({$listenBaseUrlForRegex}|/radio/{$port})(/.*)?\$ {
+                    add_header Retry-After 3600 always;
+
+                    return 410;
+                }
+                NGINX
+            );
+
+            return;
+        }
+
         $event->appendBlock(
             <<<NGINX
             location ~ ^({$listenBaseUrlForRegex}|/radio/{$port})\$ {
@@ -82,6 +102,23 @@ final class ConfigWriter implements EventSubscriberInterface
         $webDjBaseUrl = preg_quote(CustomUrls::getWebDjUrl($station));
         $autoDjPort = $station->backend_config->dj_port;
 
+        // BRP-FORK: sin backend Liquidsoap no hay WebDJ; el proxy daría 502.
+        // No eliminar en merge upstream.
+        if (!$station->is_enabled) {
+            $event->appendBlock(
+                <<<NGINX
+                # Station is suspended; answer locally instead of proxying a dead backend.
+                location ~ ^({$webDjBaseUrl}|/radio/{$autoDjPort})(/?)(.*)\$ {
+                    add_header Retry-After 3600 always;
+
+                    return 410;
+                }
+                NGINX
+            );
+
+            return;
+        }
+
         $event->appendBlock(
             <<<NGINX
             # Reverse proxy the WebDJ connection.
@@ -103,6 +140,26 @@ final class ConfigWriter implements EventSubscriberInterface
         }
 
         $hlsBaseUrl = CustomUrls::getHlsUrl($station);
+
+        // BRP-FORK: los segmentos HLS ya emitidos siguen en disco tras
+        // suspender, y el `alias` los seguiría sirviendo (la radio se
+        // seguiría escuchando). Se corta el location igual que el proxy.
+        // No eliminar en merge upstream.
+        if (!$station->is_enabled) {
+            $event->appendBlock(
+                <<<NGINX
+                # Station is suspended; do not serve the segments left on disk.
+                location {$hlsBaseUrl} {
+                    add_header Retry-After 3600 always;
+
+                    return 410;
+                }
+                NGINX
+            );
+
+            return;
+        }
+
         $hlsFolder = $station->getRadioHlsDir();
 
         $hlsLogPath = self::getHlsLogFile($station);

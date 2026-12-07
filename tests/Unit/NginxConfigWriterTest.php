@@ -52,4 +52,87 @@ final class NginxConfigWriterTest extends Unit
             $configuration
         );
     }
+
+    public function testSuspendedStationDoesNotProxyRadio(): void
+    {
+        $station = $this->createStation();
+        $station->is_enabled = false;
+
+        $event = new WriteNginxConfiguration($station, false);
+        $this->configWriter->writeRadioSection($event);
+
+        $configuration = $event->buildConfiguration();
+
+        self::assertStringContainsString('return 410;', $configuration);
+        self::assertStringContainsString(
+            'location ~ ^(/listen/test_station|/radio/8000)(/.*)?$',
+            $configuration
+        );
+        self::assertStringNotContainsString(
+            'proxy_pass http://127.0.0.1:8000',
+            $configuration
+        );
+    }
+
+    public function testSuspendedStationDoesNotProxyWebDj(): void
+    {
+        $station = $this->createStation();
+        $station->is_enabled = false;
+
+        $event = new WriteNginxConfiguration($station, false);
+        $this->configWriter->writeWebDjSection($event);
+
+        $configuration = $event->buildConfiguration();
+
+        self::assertStringContainsString('return 410;', $configuration);
+        self::assertStringNotContainsString(
+            'proxy_pass http://127.0.0.1:8005',
+            $configuration
+        );
+    }
+
+    public function testSuspendedStationDoesNotServeHls(): void
+    {
+        $station = $this->createStation();
+        $station->enable_hls = true;
+        $station->is_enabled = false;
+
+        $event = new WriteNginxConfiguration($station, false);
+        $this->configWriter->writeHlsSection($event);
+
+        $configuration = $event->buildConfiguration();
+
+        self::assertStringContainsString('return 410;', $configuration);
+        self::assertStringNotContainsString('alias ', $configuration);
+    }
+
+    public function testEnabledStationStillServesHls(): void
+    {
+        $station = $this->createStation();
+        $station->enable_hls = true;
+
+        $event = new WriteNginxConfiguration($station, false);
+        $this->configWriter->writeHlsSection($event);
+
+        $configuration = $event->buildConfiguration();
+
+        self::assertStringNotContainsString('return 410;', $configuration);
+        self::assertStringContainsString('alias ', $configuration);
+    }
+
+    private function createStation(): Station
+    {
+        $station = new Station();
+        $station->name = 'Test Station';
+
+        $frontendConfig = $station->frontend_config;
+        $frontendConfig->port = 8000;
+        $station->frontend_config = $frontendConfig;
+
+        $backendConfig = $station->backend_config;
+        $backendConfig->dj_port = 8005;
+        $station->backend_config = $backendConfig;
+
+        return $station;
+    }
 }

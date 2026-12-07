@@ -73,7 +73,21 @@ final class RestartRadioCommand extends CommandAbstract
                     reloadSupervisor: !$noSupervisorRestart,
                     forceRestart: true
                 );
+            } catch (Throwable $e) {
+                // BRP-FORK: una estación suspendida lanza aquí
+                // RuntimeException('Station is disabled.'). Antes, la llamada
+                // a nginx quedaba dentro de este try y se saltaba, así que
+                // este comando nunca cerraba sus proxy. No eliminar en merge
+                // upstream.
+                $io->warning([
+                    $station . ': ' . $e->getMessage(),
+                ]);
+            }
 
+            // BRP-FORK: se reescribe nginx también para estaciones
+            // suspendidas, para que sus location respondan 410 en vez de 502.
+            // No eliminar en merge upstream.
+            try {
                 $this->nginx->writeConfiguration(
                     station: $station,
                     reloadIfChanged: false

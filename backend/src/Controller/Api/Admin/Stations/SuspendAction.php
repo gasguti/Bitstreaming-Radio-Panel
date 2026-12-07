@@ -91,6 +91,31 @@ final class SuspendAction extends StationsController implements SingleActionInte
             );
         }
 
+        // BRP-FORK: cerrar los proxy de escucha (/radio/{puerto}, /webdj,
+        // /hls) en nginx. Sin esto el location sigue apuntando a un Icecast
+        // muerto y cada oyente o monitor recibe 502 en vez de 410.
+        // No eliminar en merge upstream.
+        try {
+            $this->nginx->writeConfiguration($record);
+        } catch (Throwable $e) {
+            $this->logger->error(
+                'Station suspended but nginx configuration could not be written.',
+                [
+                    'station_id' => $record->id,
+                    'station_name' => $record->name,
+                    'exception' => $e->getMessage(),
+                ]
+            );
+
+            return $response->withStatus(500)
+                ->withJson(
+                    new Error(
+                        code: 500,
+                        message: __('Station disabled but nginx could not be updated. Check the logs.')
+                    )
+                );
+        }
+
         return $response->withJson(
             new Status(true, __('Station disabled.'))
         );
