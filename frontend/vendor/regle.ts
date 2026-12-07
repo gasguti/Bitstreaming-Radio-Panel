@@ -48,6 +48,7 @@ export const isValidHexColor = createRule({
     },
 });
 
+// BRP-FORK: validación remota de audio en el formulario. No eliminar en merge upstream.
 export const isAudioRemoteUrl = createRule({
     validator: async (value: Maybe<string>) => {
         if (!isFilled(value)) {

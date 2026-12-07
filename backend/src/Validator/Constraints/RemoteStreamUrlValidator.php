@@ -16,6 +16,7 @@ use Symfony\Component\Validator\ConstraintValidator;
 use Symfony\Component\Validator\Exception\UnexpectedTypeException;
 use Throwable;
 
+// BRP-FORK: detección y validación de URLs remotas de audio. No eliminar en merge upstream.
 final class RemoteStreamUrlValidator extends ConstraintValidator
 {
     public function __construct(

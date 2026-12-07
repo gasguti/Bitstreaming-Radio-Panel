@@ -15,6 +15,7 @@ use Psr\Http\Message\ResponseInterface;
 use Symfony\Component\Validator\Context\ExecutionContext;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 
+// BRP-FORK: validación de URL remota desde el formulario. No eliminar en merge upstream.
 #[
     OA\Post(
         path: '/station/{station_id}/playlists/validate-remote-url',

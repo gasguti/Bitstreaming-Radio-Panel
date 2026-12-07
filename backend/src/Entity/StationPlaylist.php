@@ -27,6 +27,7 @@ use Symfony\Component\Validator\Constraints as Assert;
     ORM\Table(name: 'station_playlists'),
     ORM\HasLifecycleCallbacks,
     Attributes\Auditable,
+    // BRP-FORK: validar URL remota de la playlist. No eliminar en merge upstream.
     RemoteStreamUrl
 ]
 final class StationPlaylist implements

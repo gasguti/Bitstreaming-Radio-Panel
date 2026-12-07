@@ -335,6 +335,7 @@
 
             <div class="card-body">
                 <div class="row g-3">
+                    <!-- BRP-FORK: el tipo remoto se detecta por URL. No eliminar en merge upstream. -->
                     <form-group-field
                         id="form_edit_remote_url"
                         class="col-md-12"

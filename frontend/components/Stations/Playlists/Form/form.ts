@@ -45,6 +45,7 @@ export const useStationsPlaylistsForm = defineStore(
             form,
             {
                 name: { required },
+                // BRP-FORK: validar URL de audio al editar. No eliminar en merge upstream.
                 remote_url: {
                     $autoDirty: true,
                     required,

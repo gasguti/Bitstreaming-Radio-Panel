@@ -111,6 +111,7 @@ return static function (CallableEventDispatcherInterface $dispatcher) {
         Event\GetNotifications::class,
         App\Notification\Check\ProfilerAdvisorCheck::class
     );
+    // BRP-FORK: no registrar DonateAdvisorCheck. No eliminar en merge upstream.
     $dispatcher->addCallableListener(
         Event\GetNotifications::class,
         App\Notification\Check\ServiceCheck::class

@@ -27,6 +27,7 @@ use Symfony\Component\Validator\Context\ExecutionContextInterface;
     ORM\Table(name: 'station_remotes'),
     Attributes\Auditable,
     OA\Schema(type: 'object'),
+    // BRP-FORK: validar URL del relay remoto. No eliminar en merge upstream.
     RemoteStreamUrl
 ]
 final class StationRemote implements

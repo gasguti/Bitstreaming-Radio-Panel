@@ -621,6 +621,7 @@ return static function (RouteCollectorProxy $group) {
                                 Controller\Api\Stations\Playlists\ImportConfigAction::class
                             )->setName('api:stations:playlists:import_config');
 
+                            // BRP-FORK: endpoint de validación de URL de audio. No eliminar en merge upstream.
                             $group->post(
                                 '/playlists/validate-remote-url',
                                 Controller\Api\Stations\Playlists\ValidateRemoteUrlAction::class
