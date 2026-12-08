@@ -1,4 +1,4 @@
-import { required } from "@regle/rules";
+import { required, requiredIf } from "@regle/rules";
 import { defineStore } from "pinia";
 import {
     PlaylistOrders,
@@ -45,10 +45,14 @@ export const useStationsPlaylistsForm = defineStore(
             form,
             {
                 name: { required },
-                // BRP-FORK: validar URL de audio al editar. No eliminar en merge upstream.
+                // BRP-FORK: validar URL de audio solo si source === remote_url.
+                // `required` incondicional rompe playlists songs/playlists/requests.
+                // No eliminar en merge upstream.
                 remote_url: {
                     $autoDirty: true,
-                    required,
+                    required: requiredIf(
+                        () => form.value.source === PlaylistSources.RemoteUrl,
+                    ),
                     isAudioRemoteUrl,
                 },
             },
