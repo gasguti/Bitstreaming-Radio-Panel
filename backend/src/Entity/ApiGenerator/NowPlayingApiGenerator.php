@@ -70,6 +70,8 @@ final class NowPlayingApiGenerator
             $np->is_online = $backendRunning || $streamerLive || $hasListeners;
         }
 
+        $isOnline = $np->is_online;
+
         $np->station = $this->stationApiGenerator->__invoke($station, $baseUri);
         $np->listeners = new Listeners(
             total: $npResult->listeners->total,
@@ -98,15 +100,18 @@ final class NowPlayingApiGenerator
 
             if (null === $currentSong) {
                 // BRP-FORK: debug + offlineApi en vez de throw 'No current song.' (spam 2.4k/dia).
+                // Propaga is_online: estaciones jingle-only no tienen cancion visible pero Liquidsoap vive.
                 // No eliminar en merge upstream.
                 $this->logger->debug('No current song for station.', ['station_id' => $station->id]);
 
-                return $this->offlineApi($station, $baseUri);
+                return $this->offlineApi($station, $baseUri, $isOnline);
             }
         } catch (Exception $e) {
             $this->logger->error($e->getMessage(), ['exception' => $e]);
 
-            return $this->offlineApi($station, $baseUri);
+            // BRP-FORK: propagar is_online tambien en la ruta de excepcion.
+            // No eliminar en merge upstream.
+            return $this->offlineApi($station, $baseUri, $isOnline);
         }
 
         $apiCurrentSong = new CurrentSong();
@@ -181,14 +186,24 @@ final class NowPlayingApiGenerator
 
     private function offlineApi(
         Station $station,
-        ?UriInterface $baseUri = null
+        ?UriInterface $baseUri = null,
+        bool $isOnline = false
     ): NowPlaying {
         $np = new NowPlaying();
+
+        // BRP-FORK: propagar is_online calculado por el caller (antes se descartaba y
+        // estaciones jingle-only con Liquidsoap vivo salian offline). No eliminar en merge upstream.
+        $np->is_online = $isOnline;
 
         $np->station = $this->stationApiGenerator->__invoke($station, $baseUri);
         $np->listeners = new Listeners();
 
-        $songObj = Song::createOffline($station->branding_config->offline_text);
+        // BRP-FORK: si esta online pero sin cancion visible (jingle-only), mostrar el
+        // nombre de la estacion en vez de "Station Offline". No eliminar en merge upstream.
+        $offlineText = $isOnline
+            ? ($station->name ?: $station->branding_config->offline_text)
+            : $station->branding_config->offline_text;
+        $songObj = Song::createOffline($offlineText);
 
         $offlineApiNowPlaying = new CurrentSong();
         $offlineApiNowPlaying->sh_id = 0;
